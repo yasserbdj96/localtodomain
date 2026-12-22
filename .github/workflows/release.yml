@@ -1,7 +1,8 @@
 name: Release
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+    paths: [VERSION]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,21 +14,23 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - name: Tag must match VERSION
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
-      - run: echo "${{ github.repository }}" > REPO
-      - name: Build .deb
-        run: bash build/build-deb.sh
-      - name: Build Proxmox template
+      - name: Names and version
+        run: |
+          echo "NAME=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_ENV"
+          echo "VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
+          echo "${GITHUB_REPOSITORY}" > REPO
+      - name: Build template and .deb
         run: |
           sudo apt-get install -y zstd
           curl -fL -o /tmp/base.tar.zst "$BASE_URL"
-          sudo bash build/build-template.sh /tmp/base.tar.zst "$PWD/dist/localtodomain-$(cat VERSION)_amd64.tar.zst"
+          sudo bash build/build-template.sh /tmp/base.tar.zst "$PWD/dist/${NAME}-template-${VERSION}.tar.zst"
+          sudo chown -R "$USER" dist
+          mv "dist/localtodomain-server_${VERSION}_all.deb" "dist/${NAME}-deb-${VERSION}.deb"
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: dist/*
+          retention-days: 1
   windows:
     runs-on: windows-latest
     steps:
@@ -35,21 +38,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: echo "${{ github.repository }}" > REPO
+      - name: Names and version
         shell: bash
+        run: |
+          echo "NAME=${GITHUB_REPOSITORY#*/}" >> "$GITHUB_ENV"
+          echo "VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
+          echo "${GITHUB_REPOSITORY}" > REPO
       - run: build\build-exe.bat
         shell: cmd
+      - name: Rename
+        shell: bash
+        run: mv dist/localtodomain.exe "dist/${NAME}-win-${VERSION}.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: dist/localtodomain.exe
+          path: dist/*.exe
+          retention-days: 1
   release:
     needs: [linux, windows]
-    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -57,5 +70,8 @@ jobs:
       - run: (cd out && sha256sum * > ../SHA256SUMS) && mv SHA256SUMS out/
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.v.outputs.version }}
+          target_commitish: ${{ github.sha }}
           files: out/*
           generate_release_notes: true
+          make_latest: true

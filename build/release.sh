@@ -8,6 +8,3 @@ echo "$1" > VERSION
 git add -A
 git commit -m "Release v$1"
 git push
- || true
-git tag "v$1"
-git push && git push origin "v$1"
