@@ -1,0 +1,72 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LocalToDomain</title>
+<style>
+:root{color-scheme:light dark;--line:#8884;--go:#0a7d5a}
+body{font:16px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 16px}
+h1{margin:0}form{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0}
+input,select,button{font:inherit;padding:9px;border:1px solid var(--line);border-radius:6px}
+#target{flex:1;min-width:220px}
+li{display:flex;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--line);list-style:none}
+li div{flex:1;overflow-wrap:anywhere}ul{padding:0}.on{color:var(--go)}
+details{margin-top:24px}label{display:block;margin:8px 0}code{display:block;overflow-wrap:anywhere;margin-top:8px}
+</style>
+<h1>LocalToDomain</h1><div>Local Services. Public Domains.</div>
+<form id="f">
+<input id="name" placeholder="Subdomain, e.g. cloud" required>
+<select id="type"><option value="direct">Direct (LAN address)</option><option value="tunnel">Tunnel (port on PC)</option></select>
+<input id="target" placeholder="http://192.168.1.103:5212" required>
+<button>Add route</button>
+</form>
+<p id="msg" role="status"></p><ul id="list"></ul><p id="pcs"></p>
+<details><summary>Settings</summary>
+<form id="s">
+<label>Domain <input id="domain" placeholder="example.com"></label>
+<label>New admin password <input id="pw" type="password" autocomplete="new-password" placeholder="Leave empty to keep"></label>
+<button>Save settings</button></form>
+<p>Client token <input id="token" readonly size="40"> <button id="regen" type="button">Generate new token</button></p>
+<p id="ver"></p><button id="chk" type="button">Check for updates</button> <button id="upd" type="button" hidden>Update now</button>
+<p>Connect a PC:</p><code id="cmd"></code></details>
+<script>
+const $=id=>document.getElementById(id);
+$("type").onchange=()=>$("target").placeholder=$("type").value=="direct"?"http://192.168.1.103:5212":"5001";
+async function api(path,opt){
+  const r=await fetch(path,opt),d=await r.json();
+  if(!r.ok)throw Error(d.error);return d;
+}
+async function load(){
+  try{
+    const d=await api("/api/routes");
+    $("list").replaceChildren(...d.routes.map(x=>{
+      const li=document.createElement("li"),box=document.createElement("div"),a=document.createElement("a"),s=document.createElement("small");
+      a.href=a.textContent=x.url;a.target="_blank";
+      s.textContent=" to "+x.target;
+      const st=document.createElement("span");st.textContent=x.online?"Online":"Offline";if(x.online)st.className="on";
+      box.append(a,s);li.append(box,st);
+      if(x.saved){const b=document.createElement("button");b.textContent="Remove";
+        b.onclick=async()=>{if(confirm("Remove "+x.name+"?")){await api("/api/routes/"+x.name,{method:"DELETE"});load()}};li.append(b)}
+      return li}));
+    if(!d.routes.length)$("list").textContent="No routes yet. Add one above.";
+    $("pcs").textContent="Connected PCs: "+(d.clients.map(c=>c.ip+" (ports: "+c.allow+")").join(", ")||"none");
+  }catch(e){$("msg").textContent=e.message}
+}
+$("f").onsubmit=async e=>{e.preventDefault();
+  try{await api("/api/routes",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({name:$("name").value,type:$("type").value,target:$("target").value})});
+    $("msg").textContent="Route added.";$("f").reset();load()}
+  catch(x){$("msg").textContent=x.message}};
+async function loadSettings(){const s=await api("/api/settings");$("domain").value=s.domain;$("token").value=s.token;
+ $("cmd").textContent="python localtodomain.py --server "+location.host+" --token "+s.token+" --allow 5001";
+ if(!s.domain){$("msg").textContent="Set your domain in Settings first.";document.querySelector("details").open=true}}
+async function saveSettings(body,note){try{await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});$("msg").textContent=note;$("pw").value="";loadSettings();load()}catch(e){$("msg").textContent=e.message}}
+$("s").onsubmit=e=>{e.preventDefault();saveSettings({domain:$("domain").value,password:$("pw").value},"Settings saved.")};
+$("regen").onclick=()=>confirm("Connected PCs will be disconnected. Continue?")&&saveSettings({regenerate_token:true},"New token created. Update your clients.");
+async function checkUpdate(){const u=await api("/api/update");
+ $("ver").textContent="Version "+u.current+(u.latest?" (latest "+u.latest+")":"");$("upd").hidden=!u.newer;
+ if(u.error)$("msg").textContent=u.error}
+$("chk").onclick=()=>checkUpdate().catch(e=>$("msg").textContent=e.message);
+$("upd").onclick=async()=>{if(!confirm("Install the update now? The dashboard restarts and tunnels reconnect."))return;
+ try{await api("/api/update",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+  $("msg").textContent="Updating... this page reloads in 25 seconds.";setTimeout(()=>location.reload(),25000)}
+ catch(e){$("msg").textContent=e.message}};
+load();setInterval(load,5000);loadSettings();checkUpdate().catch(()=>{});
+</script>

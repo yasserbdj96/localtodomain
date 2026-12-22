@@ -1,0 +1,463 @@
+"""LocalToDomain server. Port 8766: public traffic (via Caddy). Port 8767: LAN dashboard and clients."""
+import asyncio, base64, hashlib, json, os, re, secrets, uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx, uvicorn, websockets
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+INGRESS_PORT = int(os.getenv("LTD_INGRESS_PORT", "8766"))
+LAN_PORT = int(os.getenv("LTD_LAN_PORT", "8767"))
+BASE = Path(__file__).parent
+DATA = Path(os.getenv("LTD_DATA", BASE / "data" / "routes.json"))
+SETTINGS = DATA.with_name("settings.json")
+
+
+def hash_pw(pw, salt=None):
+    salt = salt or secrets.token_hex(16)
+    return salt + "$" + hashlib.scrypt(pw.encode(), salt=salt.encode(), n=2**14, r=8, p=1).hex()
+
+
+def check_pw(pw, stored):
+    return bool(stored) and secrets.compare_digest(hash_pw(pw, stored.split("$")[0]), stored)
+
+
+if SETTINGS.exists():
+    cfg = json.loads(SETTINGS.read_text())
+else:  # first run: seed from the environment
+    _pw = os.getenv("LTD_ADMIN_PASSWORD", "")
+    cfg = {"token": os.getenv("LTD_TOKEN", ""), "domain": os.getenv("LTD_DOMAIN", "").lower(),
+           "password": hash_pw(_pw) if _pw else ""}
+TOKEN, DOMAIN = cfg["token"], cfg["domain"]
+
+
+def save_cfg():
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTINGS.with_suffix(".tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps(cfg, indent=2))
+    tmp.replace(SETTINGS)
+
+
+def apply_settings(data):
+    """Validate and apply dashboard settings. Returns True if the token changed."""
+    global TOKEN, DOMAIN
+    domain = str(data.get("domain", DOMAIN)).strip().lower()
+    if domain and not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", domain):
+        raise ValueError("Enter a domain like example.com")
+    token = secrets.token_hex(32) if data.get("regenerate_token") else str(data.get("token") or TOKEN)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", token):
+        raise ValueError("Token: 16+ letters, numbers, - or _")
+    password = str(data.get("password") or "")
+    if password and len(password) < 10:
+        raise ValueError("Password needs 10+ characters")
+    if password:
+        cfg["password"] = hash_pw(password)
+    changed = token != TOKEN
+    cfg.update(domain=domain, token=token)
+    TOKEN, DOMAIN = token, domain
+    save_cfg()
+    return changed
+
+
+MAX_BODY = 10 * 1024 * 1024  # tunnel routes only; direct routes stream
+RESERVED = {"cloud", "tunnel", "www", "mail", "ftp", "admin", "api", "proxmox"}
+HOP = {"connection", "keep-alive", "transfer-encoding", "upgrade", "te", "trailer",
+       "proxy-authorization", "proxy-authenticate"}
+
+saved = json.loads(DATA.read_text()) if DATA.exists() else {}  # dashboard routes
+live = {}     # routes registered by clients (memory only)
+clients = {}
+pending = {}
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+http = httpx.AsyncClient(timeout=httpx.Timeout(300, connect=10), verify=True)
+
+
+def read_file(name):
+    try:
+        return (BASE.parent / name).read_text().strip()
+    except OSError:
+        return ""
+
+
+VERSION = read_file("VERSION") or "0.0.0"
+vt = lambda v: tuple(int(x) for x in v.split("."))
+
+
+async def latest_version():
+    repo = read_file("REPO")
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or repo == "OWNER/REPO":
+        raise ValueError("Update source is not configured")
+    try:
+        r = await http.get(f"https://github.com/{repo}/releases/latest", timeout=20)
+    except httpx.HTTPError:
+        raise ValueError("Cannot reach GitHub")
+    m = re.search(r"/tag/v?(\d+\.\d+\.\d+)$", r.headers.get("location", ""))
+    if not m:
+        raise ValueError("No release found")
+    return repo, m.group(1)
+
+
+async def fetch(url):
+    try:
+        r = await http.get(url, follow_redirects=True)
+        r.raise_for_status()
+        return r
+    except httpx.HTTPError:
+        raise ValueError("Download failed")
+
+
+async def install_update():
+    repo, ver = await latest_version()
+    if vt(ver) <= vt(VERSION):
+        raise ValueError("Already up to date")
+    name = f"localtodomain-server_{ver}_all.deb"
+    base = f"https://github.com/{repo}/releases/download/v{ver}/"
+    deb = (await fetch(base + name)).content
+    sums = (await fetch(base + "SHA256SUMS")).text
+    want = next((l.split()[0] for l in sums.splitlines() if l.endswith(name)), "")
+    if hashlib.sha256(deb).hexdigest() != want:
+        raise ValueError("Checksum mismatch, update cancelled")
+    path = Path("/var/tmp") / name
+    path.write_bytes(deb)
+    try:  # a separate systemd unit, so it survives the restart done by the package
+        proc = await asyncio.create_subprocess_exec(
+            "systemd-run", "--no-block", "--unit=ltd-update", "--setenv=DEBIAN_FRONTEND=noninteractive",
+            "apt-get", "install", "-y", str(path))
+        failed = await proc.wait()
+    except OSError:
+        failed = 1
+    if failed:
+        raise ValueError("Could not start the updater")
+
+
+def valid_name(name):
+    return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name))
+
+
+def same(a, b):
+    return bool(b) and secrets.compare_digest(a.encode(), b.encode())
+
+
+def name_of(conn):
+    host = conn.headers.get("host", "").split(":")[0].lower()
+    return host[:-len(DOMAIN) - 1] if host.endswith("." + DOMAIN) else ""
+
+
+def is_lan(conn):
+    return conn.scope["server"][1] == LAN_PORT
+
+
+def client_for(name):
+    """Find the connected client that serves a tunnel route."""
+    route = saved.get(name) or live.get(name)
+    if not route or route["type"] != "tunnel":
+        return None, None
+    if "client" in route:
+        return clients.get(route["client"]), route["port"]
+    for c in clients.values():
+        if c["allow"] == "any" or route["port"] in c["allow"]:
+            return c, route["port"]
+    return None, route["port"]
+
+
+def save():
+    DATA.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DATA.with_suffix(".tmp")
+    tmp.write_text(json.dumps(saved, indent=2))
+    tmp.replace(DATA)
+
+
+# ---------- dashboard (LAN port only) ----------
+async def admin(request, path):
+    try:
+        kind, value = request.headers.get("authorization", "").split(" ", 1)
+        password = base64.b64decode(value).decode().split(":", 1)[1]
+    except Exception:
+        kind, password = "", ""
+    if kind.lower() != "basic" or not check_pw(password, cfg["password"]):
+        await asyncio.sleep(1)
+        return Response("Password required", 401, {"WWW-Authenticate": 'Basic realm="LocalToDomain"'})
+
+    if path == "" and request.method == "GET":
+        return FileResponse(BASE / "dashboard.html")
+    if path == "api/routes" and request.method == "GET":
+        rows = []
+        for name, r in {**live, **saved}.items():
+            online = r["type"] == "direct" or client_for(name)[0] is not None
+            rows.append({"name": name, "type": r["type"], "online": online,
+                         "target": r.get("target") or f"PC port {r['port']}",
+                         "url": f"https://{name}.{DOMAIN}", "saved": name in saved})
+        return JSONResponse({"routes": rows, "clients": [
+            {"ip": c["ip"], "allow": c["allow"]} for c in clients.values()]})
+    if path == "api/routes" and request.method == "POST":
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON required"}, 415)
+        try:
+            data = await request.json()
+            name, kind, target = (str(data[k]).strip() for k in ("name", "type", "target"))
+            name = name.lower()
+            if not valid_name(name) or name == "tunnel":
+                raise ValueError("Use letters, numbers and hyphens. 'tunnel' is taken.")
+            if name in saved or name in live:
+                raise ValueError("That subdomain is already in use.")
+            if kind == "direct":
+                u = urlsplit(target)
+                if u.scheme not in ("http", "https") or not u.hostname or "@" in u.netloc:
+                    raise ValueError("Enter a target like http://192.168.1.103:5212")
+                u.port  # raises if invalid
+                saved[name] = {"type": "direct", "target": f"{u.scheme}://{u.netloc}"}
+            elif kind == "tunnel" and name not in RESERVED:
+                if not 1 <= int(target) <= 65535:
+                    raise ValueError("Port must be 1 to 65535.")
+                saved[name] = {"type": "tunnel", "port": int(target)}
+            else:
+                raise ValueError("That name is reserved for direct routes.")
+        except (KeyError, ValueError, TypeError) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        save()
+        return JSONResponse({"ok": True})
+    if path == "api/update" and request.method == "GET":
+        try:
+            latest, error = (await latest_version())[1], ""
+        except ValueError as exc:
+            latest, error = None, str(exc)
+        return JSONResponse({"current": VERSION, "latest": latest, "error": error,
+                             "newer": bool(latest) and vt(latest) > vt(VERSION)})
+    if path == "api/update" and request.method == "POST":
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON required"}, 415)
+        try:
+            await install_update()
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        return JSONResponse({"ok": True})
+    if path == "api/settings" and request.method == "GET":
+        return JSONResponse({"domain": DOMAIN, "token": TOKEN})
+    if path == "api/settings" and request.method == "POST":
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON required"}, 415)
+        try:
+            token_changed = apply_settings(await request.json())
+        except (ValueError, TypeError, AttributeError) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if token_changed:
+            for c in list(clients.values()):
+                await c["ws"].close(1008)
+        return JSONResponse({"ok": True})
+    if path.startswith("api/routes/") and request.method == "DELETE":
+        if saved.pop(path.rsplit("/", 1)[1], None):
+            save()
+            return JSONResponse({"ok": True})
+    return JSONResponse({"error": "Not found"}, 404)
+
+
+# ---------- proxying ----------
+def forward_headers(conn):
+    return [(k, v) for k, v in conn.headers.raw if k.decode().lower() not in HOP]
+
+
+async def direct(request, target):
+    url = target + request.scope["raw_path"].decode()
+    if request.url.query:
+        url += "?" + request.url.query
+    has_body = "content-length" in request.headers or "transfer-encoding" in request.headers
+    req = http.build_request(request.method, url, headers=forward_headers(request),
+                             content=request.stream() if has_body else None)
+    try:
+        upstream = await http.send(req, stream=True)
+    except httpx.HTTPError:
+        return Response("Target is not reachable", 502)
+
+    async def body():
+        try:
+            async for chunk in upstream.aiter_raw():
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    response = StreamingResponse(body(), upstream.status_code)
+    response.raw_headers = [(k.lower(), v) for k, v in upstream.headers.raw
+                            if k.decode().lower() not in HOP]
+    return response
+
+
+async def tunnel(request, name, path):
+    client, port = client_for(name)
+    if not client:
+        return Response("Tunnel is offline", 502)
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_BODY:
+            return Response("Request too large", 413)
+    rid = str(uuid.uuid4())
+    future = asyncio.get_running_loop().create_future()
+    pending[rid] = (client["id"], future)
+    try:
+        async with client["lock"]:
+            await client["ws"].send_json({
+                "type": "http_request", "id": rid, "name": name, "port": port,
+                "method": request.method, "path": "/" + path, "query": request.url.query,
+                "headers": {k: v for k, v in request.headers.items()
+                            if k not in HOP | {"host", "content-length"}},
+                "body": base64.b64encode(bytes(body)).decode()})
+        result = await asyncio.wait_for(future, 60)
+        resp = Response(base64.b64decode(result.get("body", "")), int(result.get("status", 200)))
+        pairs = result.get("header_list") or list((result.get("headers") or {}).items())
+        resp.raw_headers = [(b"content-length", str(len(resp.body)).encode())] + [
+            (str(k).lower().encode(), str(v).encode()) for k, v in pairs
+            if str(k).lower() not in HOP | {"content-length"}]
+        return resp
+    except asyncio.TimeoutError:
+        return Response("Local application timeout", 504)
+    except Exception:
+        return Response("Tunnel connection error", 502)
+    finally:
+        pending.pop(rid, None)
+
+
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD",
+               "PROPFIND", "PROPPATCH", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK"])
+async def ingress(path: str, request: Request):
+    if is_lan(request):
+        return await admin(request, path)
+    name = name_of(request)
+    route = saved.get(name) or live.get(name)
+    if path == "tls-check" and request.client.host == "127.0.0.1" and not request.headers.get("x-forwarded-for"):
+        domain = request.query_params.get("domain", "").lower().rstrip(".")
+        sub = domain[:-len(DOMAIN) - 1] if domain.endswith("." + DOMAIN) else ""
+        ok = sub == "tunnel" or (sub in saved) or client_for(sub)[0] is not None
+        return Response(status_code=200 if ok else 404)
+    if path == "health" and name in ("tunnel", ""):
+        return JSONResponse({"status": "ok", "service": "LocalToDomain"})
+    if not route:
+        return Response("Unknown or offline address", 404)
+    if route["type"] == "direct":
+        return await direct(request, route["target"])
+    return await tunnel(request, name, path)
+
+
+# ---------- WebSockets ----------
+async def client_session(ws):
+    if not same(ws.query_params.get("token", ""), TOKEN):
+        return await ws.close(1008)
+    await ws.accept()
+    cid = str(uuid.uuid4())
+    me = clients[cid] = {"id": cid, "ws": ws, "lock": asyncio.Lock(), "allow": [],
+                         "ip": ws.headers.get("x-forwarded-for") or ws.client.host}
+
+    async def reply(data):
+        async with me["lock"]:
+            await ws.send_json(data)
+
+    try:
+        while True:
+            m = await ws.receive_json()
+            kind, name = m.get("type"), str(m.get("name", "")).lower()
+            if kind == "hello":
+                allow = m.get("allow")
+                me["allow"] = "any" if allow == "any" else [
+                    p for p in allow or [] if type(p) is int and 0 < p < 65536]
+            elif kind == "register":
+                port = m.get("port")
+                error = None
+                if not valid_name(name) or name in RESERVED:
+                    error = "Invalid or reserved subdomain"
+                elif type(port) is not int or not 0 < port < 65536:
+                    error = "Invalid local port"
+                elif m.get("host", "127.0.0.1") not in ("127.0.0.1", "localhost", "::1"):
+                    error = "Only localhost addresses are allowed"
+                elif name in saved or live.get(name, {}).get("client", cid) != cid:
+                    error = "Subdomain already in use"
+                if not error:
+                    live[name] = {"type": "tunnel", "port": port, "client": cid}
+                await reply({"type": "registered", "ok": not error, "name": name,
+                             "error": error, "url": f"https://{name}.{DOMAIN}"})
+            elif kind == "unregister":
+                if live.get(name, {}).get("client") == cid:
+                    del live[name]
+                await reply({"type": "unregistered", "ok": True, "name": name})
+            elif kind == "http_response":
+                owner, future = pending.get(m.get("id"), (None, None))
+                if owner == cid and not future.done():
+                    future.set_result(m)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        clients.pop(cid, None)
+        for name in [n for n, r in live.items() if r["client"] == cid]:
+            del live[name]
+        for owner, future in list(pending.values()):
+            if owner == cid and not future.done():
+                future.set_exception(ConnectionError("Tunnel disconnected"))
+
+
+async def direct_socket(ws, target):
+    url = "ws" + target[4:] + ws.scope["raw_path"].decode()
+    if ws.url.query:
+        url += "?" + ws.url.query
+    skip = HOP | {"host", "origin", "user-agent"}
+    headers = [(k, v) for k, v in ws.headers.items()
+               if k not in skip and not k.startswith("sec-websocket")]
+    headers.append(("Host", ws.headers.get("host", "")))
+    try:
+        upstream = await websockets.connect(
+            url, additional_headers=headers, origin=ws.headers.get("origin"),
+            user_agent_header=ws.headers.get("user-agent"),
+            subprotocols=ws.scope.get("subprotocols") or None, max_size=None)
+    except Exception:
+        return await ws.close(1011)
+    await ws.accept(subprotocol=upstream.subprotocol)
+
+    async def up():
+        while True:
+            m = await ws.receive()
+            if m["type"] == "websocket.disconnect":
+                return
+            await upstream.send(m["text"] if m.get("text") is not None else m["bytes"])
+
+    async def down():
+        async for data in upstream:
+            await (ws.send_text if isinstance(data, str) else ws.send_bytes)(data)
+        await ws.close()
+
+    tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
+    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await upstream.close()
+
+
+@app.websocket("/{path:path}")
+async def sockets(ws: WebSocket, path: str):
+    name = name_of(ws)
+    if path == "connect" and (is_lan(ws) or name == "tunnel"):
+        return await client_session(ws)
+    route = saved.get(name)
+    if not is_lan(ws) and route and route["type"] == "direct":
+        return await direct_socket(ws, route["target"])
+    await ws.close(1008)
+
+
+async def main():
+    if len(TOKEN) < 16 or not cfg["password"]:
+        raise SystemExit("First run needs LTD_TOKEN (16+ chars) and LTD_ADMIN_PASSWORD (10+ chars)")
+    if not SETTINGS.exists():
+        save_cfg()
+    # log_level=warning keeps the client token out of the logs
+    servers = [uvicorn.Server(uvicorn.Config(app, host=h, port=p, log_level="warning",
+               access_log=False, proxy_headers=False, lifespan="off"))
+               for h, p in (("127.0.0.1", INGRESS_PORT), ("0.0.0.0", LAN_PORT))]
+    print(f"LocalToDomain: public 127.0.0.1:{INGRESS_PORT}, dashboard port {LAN_PORT}", flush=True)
+    tasks = [asyncio.create_task(s.serve()) for s in servers]
+    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for s in servers:
+        s.should_exit = True
+    await asyncio.gather(*tasks)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
