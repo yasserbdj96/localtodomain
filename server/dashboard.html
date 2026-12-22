@@ -1,94 +1,149 @@
-<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LocalToDomain</title>
 <style>
-:root{color-scheme:light dark;--line:#8884;--go:#0a7d5a}
-body{font:16px system-ui,sans-serif;max-width:760px;margin:32px auto;padding:0 16px}
-h1{margin:0}form{display:flex;flex-wrap:wrap;gap:8px;margin:24px 0}
-input,select,button{font:inherit;padding:9px;border:1px solid var(--line);border-radius:6px}
-#target{flex:1;min-width:220px}
-li{display:flex;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--line);list-style:none}
-li div{flex:1;overflow-wrap:anywhere}ul{padding:0}.on{color:var(--go)}
-details{margin-top:24px}label{display:block;margin:8px 0}code{display:block;overflow-wrap:anywhere;margin-top:8px}
+:root{color-scheme:light dark;--bg:#f3f6f8;--card:#fff;--ink:#14202b;--mute:#5d6b78;--line:#d8e0e7;--go:#1363df;--ok:#0a7d5a;--bad:#b3362b}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1720;--card:#17222e;--ink:#e6edf3;--mute:#93a4b4;--line:#2a3947;--go:#5b9cff;--ok:#3ecf9a;--bad:#ff8277}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:820px;margin:0 auto;padding:24px 16px 80px}
+header{display:flex;justify-content:space-between;align-items:end;flex-wrap:wrap;gap:8px}
+h1{margin:0;font-size:28px;letter-spacing:-.02em}h2{font-size:18px;margin:0 0 12px}
+.mute,small{color:var(--mute)}a{color:var(--go)}
+nav{display:flex;gap:4px;margin:20px 0;border-bottom:1px solid var(--line);overflow-x:auto}
+nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;color:var(--mute)}
+nav button[aria-selected=true]{border-color:var(--go);color:var(--ink);font-weight:600}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:16px}
+input,select,button{font:inherit;color:inherit;background:var(--card);padding:9px 12px;border:1px solid var(--line);border-radius:8px;max-width:100%}
+button{cursor:pointer;white-space:nowrap}button.main{background:var(--go);border-color:var(--go);color:var(--card);font-weight:600}
+:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+label{display:block;margin-bottom:12px;font-size:14px;font-weight:600}label input,label select{display:block;width:100%;margin-top:4px;font-weight:400}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.row>input{flex:1;min-width:180px}
+ul{list-style:none;margin:0;padding:0}
+li{display:grid;grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.wire{border-top:2px dashed var(--bad)}.up .wire{border-top:2px solid var(--ok)}
+code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
+#cmd{display:block;background:var(--bg);padding:12px;border-radius:8px;margin:8px 0}
+#msg{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;width:max-content;max-width:92%}
+#msg:empty{display:none}.good{color:var(--ok)}.badtxt{color:var(--bad)}
+@media(max-width:560px){li{grid-template-columns:1fr auto}.wire{display:none}li>code{grid-row:2}}
 </style>
-<h1>LocalToDomain</h1><div>Local Services. Public Domains.</div>
-<form id="f">
-<input id="name" placeholder="Subdomain, e.g. cloud" required>
-<select id="type"><option value="direct">Direct (LAN address)</option><option value="tunnel">Tunnel (port on PC)</option></select>
-<input id="target" placeholder="http://192.168.1.103:5212" required>
-<button>Add route</button>
-</form>
-<p id="msg" role="status"></p><ul id="list"></ul><p id="pcs"></p>
-<details><summary>Settings</summary>
+<header><div><h1>LocalToDomain</h1><div class="mute">Local services. Public domains.</div></div><div id="sum" class="mute"></div></header>
+<nav role="tablist">
+<button role="tab" data-tab="routes" aria-selected="true">Routes</button>
+<button role="tab" data-tab="dns">Dynamic DNS</button>
+<button role="tab" data-tab="set">Settings</button>
+</nav>
+
+<div data-view="routes">
+<section><h2>Add a route</h2>
+<form id="f" class="row">
+<input id="name" aria-label="Subdomain" placeholder="Subdomain, e.g. cloud" required>
+<select id="type" aria-label="Route type"><option value="direct">Direct (LAN address)</option><option value="tunnel">Tunnel (port on PC)</option></select>
+<input id="target" aria-label="Target" placeholder="http://192.168.1.103:5212" required>
+<button class="main">Add route</button>
+</form></section>
+<section><h2>Routes</h2><ul id="list"></ul></section>
+<section><h2>Connected PCs</h2><div id="pcs" class="mute"></div>
+<code id="cmd"></code><button id="copycmd" type="button">Copy command</button></section>
+</div>
+
+<div data-view="dns" hidden>
+<section><h2>Dynamic DNS</h2><p id="ddstat"></p>
+<form id="dd">
+<label>Provider <select id="ddp"><option value="">Off</option><option value="cloudflare">Cloudflare</option><option value="webhook">Custom update URL (DuckDNS, No-IP, Namecheap, DynDNS)</option><option value="relay">Website relay (PHP script)</option></select></label>
+<div data-p="cloudflare"><label>API token <input id="cftoken" type="password" autocomplete="new-password"></label>
+<label>Records to update <input id="ddnames" placeholder="*, cloud"></label></div>
+<div data-p="webhook"><label>Update URL <input id="ddhook" placeholder="https://www.duckdns.org/update?domains=NAME&token=TOKEN&ip={ip}"></label>
+<label>Username (optional) <input id="dduser"></label><label>Password (optional) <input id="ddpass" type="password" autocomplete="new-password"></label></div>
+<div data-p="relay"><label>Update address <input id="ddurl" placeholder="https://example.com/ltd-ddns.php"></label>
+<label>Secret key <input id="ddkey" type="password" autocomplete="new-password"></label></div>
+<label>Check every (minutes) <input id="ddevery" type="number" min="1" max="1440"></label>
+<div class="row"><button class="main">Save</button><button id="ddrun" type="button">Save and update now</button></div>
+</form></section>
+</div>
+
+<div data-view="set" hidden>
+<section><h2>Domain and password</h2>
 <form id="s">
 <label>Domain <input id="domain" placeholder="example.com"></label>
 <label>New admin password <input id="pw" type="password" autocomplete="new-password" placeholder="Leave empty to keep"></label>
-<button>Save settings</button></form>
-<p>Client token <input id="token" readonly size="40"> <button id="regen" type="button">Generate new token</button></p>
-<p id="ver"></p><button id="chk" type="button">Check for updates</button> <button id="upd" type="button" hidden>Update now</button>
-<h4>Dynamic DNS</h4>
-<form id="dd">
-<label>Provider <select id="ddp"><option value="">Off</option><option value="cloudflare">Cloudflare</option><option value="webhook">Custom update URL (DuckDNS, No-IP, Namecheap, DynDNS...)</option><option value="relay">Website relay (PHP script)</option></select></label>
-<div data-p="cloudflare"><label>API token <input id="cftoken" type="password" autocomplete="new-password"></label>
-<label>Records to update <input id="ddnames" placeholder="*, cloud"></label></div>
-<div data-p="webhook"><label>Update URL <input id="ddhook" size="40" placeholder="https://www.duckdns.org/update?domains=NAME&token=TOKEN&ip={ip}"></label>
-<label>Username (optional) <input id="dduser"></label><label>Password (optional) <input id="ddpass" type="password" autocomplete="new-password"></label></div>
-<div data-p="relay"><label>Update address <input id="ddurl" size="40" placeholder="https://example.com/ltd-ddns.php"></label>
-<label>Secret key <input id="ddkey" type="password" autocomplete="new-password"></label></div>
-<label>Check every (minutes) <input id="ddevery" type="number" min="1" max="1440"></label>
-<button>Save</button> <button id="ddrun" type="button">Update now</button></form>
-<p id="ddstat"></p>
-<p>Connect a PC:</p><code id="cmd"></code></details>
+<button class="main">Save settings</button></form></section>
+<section><h2>Client token</h2>
+<div class="row"><input id="token" type="password" readonly aria-label="Client token"><button id="show" type="button">Show</button><button id="regen" type="button">Generate new token</button></div></section>
+<section><h2>Updates</h2><p id="ver"></p>
+<div class="row"><button id="chk" type="button">Check for updates</button><button id="upd" class="main" type="button" hidden>Update now</button></div></section>
+</div>
+<div id="msg" role="status"></div>
+
 <script>
 const $=id=>document.getElementById(id);
-$("type").onchange=()=>$("target").placeholder=$("type").value=="direct"?"http://192.168.1.103:5212":"5001";
+let timer,command="";
+function say(t){$("msg").textContent=t;clearTimeout(timer);timer=setTimeout(()=>$("msg").textContent="",5000)}
+const fail=e=>say(e.message);
+function tab(n){
+ document.querySelectorAll("[data-view]").forEach(v=>v.hidden=v.dataset.view!==n);
+ document.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-selected",b.dataset.tab===n))}
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 async function api(path,opt){
-  const r=await fetch(path,opt),d=await r.json();
-  if(!r.ok)throw Error(d.error);return d;
-}
+ const r=await fetch(path,opt),d=await r.json().catch(()=>({error:"Request failed (HTTP "+r.status+")"}));
+ if(!r.ok||d.error&&!("current" in d))throw Error(d.error);return d}
+const post=(path,body)=>api(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+const el=(tag,text="",cls="")=>{const e=document.createElement(tag);e.textContent=text;e.className=cls;return e};
+const hint=()=>$("target").placeholder=$("type").value=="direct"?"http://192.168.1.103:5212":"5001";
+$("type").onchange=hint;
 async function load(){
-  try{
-    const d=await api("/api/routes");
-    $("list").replaceChildren(...d.routes.map(x=>{
-      const li=document.createElement("li"),box=document.createElement("div"),a=document.createElement("a"),s=document.createElement("small");
-      a.href=a.textContent=x.url;a.target="_blank";
-      s.textContent=" to "+x.target;
-      const st=document.createElement("span");st.textContent=x.online?"Online":"Offline";if(x.online)st.className="on";
-      box.append(a,s);li.append(box,st);
-      if(x.saved){const b=document.createElement("button");b.textContent="Remove";
-        b.onclick=async()=>{if(confirm("Remove "+x.name+"?")){await api("/api/routes/"+x.name,{method:"DELETE"});load()}};li.append(b)}
-      return li}));
-    if(!d.routes.length)$("list").textContent="No routes yet. Add one above.";
-    $("pcs").textContent="Connected PCs: "+(d.clients.map(c=>c.ip+" (ports: "+c.allow+")").join(", ")||"none");
-  }catch(e){$("msg").textContent=e.message}
+ try{
+  const d=await api("/api/routes");
+  $("list").replaceChildren(...d.routes.map(x=>{
+   const li=el("li","",x.online?"up":""),pub=el("div"),a=el("a",x.url.replace("https://","")),end=el("div","","row");
+   a.href=x.url;a.target="_blank";a.rel="noopener";
+   pub.append(a,el("br"),el("small",x.type));
+   end.append(el("span",x.online?"Online":"Offline",x.online?"good":"badtxt"));
+   if(x.saved){const b=el("button","Remove");b.setAttribute("aria-label","Remove "+x.name);
+    b.onclick=()=>{if(confirm("Remove "+x.name+"?"))api("/api/routes/"+encodeURIComponent(x.name),{method:"DELETE"}).then(load).catch(fail)};end.append(b)}
+   li.append(pub,el("span","","wire"),el("code",x.target),end);return li}));
+  if(!d.routes.length)$("list").append(el("li","No routes yet. Add one with the form on this page."));
+  $("sum").textContent=d.routes.filter(x=>x.online).length+" of "+d.routes.length+" routes online";
+  $("pcs").textContent=d.clients.map(c=>c.ip+" (ports: "+c.allow+")").join(", ")||"No PC connected. Run this on the PC you want to connect:";
+ }catch(e){$("sum").textContent="Cannot load routes";fail(e)}
 }
 $("f").onsubmit=async e=>{e.preventDefault();
-  try{await api("/api/routes",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({name:$("name").value,type:$("type").value,target:$("target").value})});
-    $("msg").textContent="Route added.";$("f").reset();load()}
-  catch(x){$("msg").textContent=x.message}};
-async function loadSettings(){const s=await api("/api/settings");$("domain").value=s.domain;$("token").value=s.token;
- $("cmd").textContent="python localtodomain.py --server "+location.host+" --token "+s.token+" --allow 5001";
- if(!s.domain){$("msg").textContent="Set your domain in Settings first.";document.querySelector("details").open=true}}
-async function saveSettings(body,note){try{await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});$("msg").textContent=note;$("pw").value="";loadSettings();load()}catch(e){$("msg").textContent=e.message}}
+ try{await post("/api/routes",{name:$("name").value,type:$("type").value,target:$("target").value});
+  say("Route added.");$("f").reset();hint();load()}catch(x){fail(x)}};
+async function loadSettings(){
+ const s=await api("/api/settings");$("domain").value=s.domain;$("token").value=s.token;
+ const base="python localtodomain.py --server "+location.host+" --allow 5001 --token ";
+ command=base+s.token;$("cmd").textContent=base+"••••••";
+ if(!s.domain){say("Set your domain first.");tab("set")}}
+function copy(t){
+ if(navigator.clipboard)return navigator.clipboard.writeText(t).then(()=>say("Command copied."),fail);
+ const a=el("textarea");a.value=t;document.body.append(a);a.select();
+ say(document.execCommand("copy")?"Command copied.":"Copy failed.");a.remove()}
+$("copycmd").onclick=()=>copy(command);
+$("show").onclick=()=>{const hide=$("token").type==="text";$("token").type=hide?"password":"text";$("show").textContent=hide?"Show":"Hide"};
+async function saveSettings(body,note){try{await post("/api/settings",body);say(note);$("pw").value="";await loadSettings();load()}catch(e){fail(e)}}
 $("s").onsubmit=e=>{e.preventDefault();saveSettings({domain:$("domain").value,password:$("pw").value},"Settings saved.")};
 $("regen").onclick=()=>confirm("Connected PCs will be disconnected. Continue?")&&saveSettings({regenerate_token:true},"New token created. Update your clients.");
-async function checkUpdate(){const u=await api("/api/update");
- $("ver").textContent="Version "+u.current+(u.latest?" (latest "+u.latest+")":"");$("upd").hidden=!u.newer;
- if(u.error)$("msg").textContent=u.error}
-$("chk").onclick=()=>checkUpdate().catch(e=>$("msg").textContent=e.message);
+async function checkUpdate(){
+ $("ver").textContent="Checking...";$("chk").disabled=true;
+ try{const u=await api("/api/update");
+  $("ver").textContent="Version "+u.current+(u.error?". "+u.error:u.newer?". Version "+u.latest+" is available.":". You are up to date.");
+  $("upd").hidden=!u.newer;
+ }catch(e){$("ver").textContent=e.message}finally{$("chk").disabled=false}}
+$("chk").onclick=checkUpdate;
 $("upd").onclick=async()=>{if(!confirm("Install the update now? The dashboard restarts and tunnels reconnect."))return;
- try{await api("/api/update",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
-  $("msg").textContent="Updating... this page reloads in 25 seconds.";setTimeout(()=>location.reload(),25000)}
- catch(e){$("msg").textContent=e.message}};
+ try{await post("/api/update",{});say("Updating. This page reloads in 25 seconds.");setTimeout(()=>location.reload(),25000)}catch(e){fail(e)}};
 const ddsel=()=>document.querySelectorAll("[data-p]").forEach(d=>d.hidden=d.dataset.p!==$("ddp").value);
 $("ddp").onchange=ddsel;
-async function loadDdns(only){const d=await api("/api/ddns");
+async function loadDdns(only){
+ const d=await api("/api/ddns");
  if(!only){$("ddp").value=d.provider;$("ddurl").value=d.url;$("ddhook").value=d.hook;$("dduser").value=d.user;$("ddnames").value=d.names;$("ddevery").value=d.every;
   [["ddkey",d.key_set],["cftoken",d.cf_set],["ddpass",d.pass_set]].forEach(([i,s])=>$(i).placeholder=s?"Saved. Leave empty to keep":"");ddsel()}
- $("ddstat").textContent=d.ok===null?d.message:(d.ok?"OK: ":"Problem: ")+d.message+(d.ip?" (IP "+d.ip+")":"")}
-async function saveDdns(run){try{await api("/api/ddns",{method:"POST",headers:{"Content-Type":"application/json"},
- body:JSON.stringify({provider:$("ddp").value,url:$("ddurl").value,key:$("ddkey").value,hook:$("ddhook").value,user:$("dduser").value,pass:$("ddpass").value,cf_token:$("cftoken").value,names:$("ddnames").value,every:$("ddevery").value,run})});
- ["ddkey","cftoken","ddpass"].forEach(i=>$(i).value="");$("msg").textContent=run?"Update requested.":"Saved.";loadDdns()}catch(e){$("msg").textContent=e.message}}
+ $("ddstat").className=d.ok===null?"mute":d.ok?"good":"badtxt";
+ $("ddstat").textContent=(d.ok===null?"":d.ok?"OK: ":"Problem: ")+d.message+(d.ip?" (IP "+d.ip+")":"")}
+async function saveDdns(run){
+ try{await post("/api/ddns",{provider:$("ddp").value,url:$("ddurl").value,key:$("ddkey").value,hook:$("ddhook").value,user:$("dduser").value,pass:$("ddpass").value,cf_token:$("cftoken").value,names:$("ddnames").value,every:$("ddevery").value,run});
+  ["ddkey","cftoken","ddpass"].forEach(i=>$(i).value="");say(run?"Update requested.":"Saved.");await loadDdns()}catch(e){fail(e)}}
 $("dd").onsubmit=e=>{e.preventDefault();saveDdns(false)};$("ddrun").onclick=()=>saveDdns(true);
-load();setInterval(load,5000);loadSettings();checkUpdate().catch(()=>{});loadDdns().catch(()=>{});setInterval(()=>loadDdns(true).catch(()=>{}),30000);
+load();setInterval(load,5000);loadSettings().catch(fail);checkUpdate();loadDdns().catch(fail);setInterval(()=>loadDdns(true).catch(()=>{}),30000);
 </script>
+</html>
