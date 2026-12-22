@@ -2,7 +2,7 @@
 
 **Local Services. Public Domains.**
 
-LocalToDomain is a self-hosted tunneling system, similar to ngrok, that runs on your own server and your own domain. It exposes web apps from your PC, or from any device on your network, as HTTPS subdomains such as `https://app.example.com`.
+LocalToDomain is a self-hosted tunneling system that runs on your own server and your own domain. It exposes web apps from your PC, or from any device on your network, as HTTPS subdomains such as `https://app.example.com`.
 
 You control everything from a web dashboard on the server. Clients only need the server address and a token.
 
