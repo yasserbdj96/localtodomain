@@ -1,5 +1,5 @@
 """LocalToDomain server. Port 8766: public traffic (via Caddy). Port 8767: LAN dashboard and clients."""
-import asyncio, base64, hashlib, json, os, re, secrets, uuid
+import asyncio, base64, hashlib, json, os, re, secrets, time, uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -132,6 +132,48 @@ async def install_update():
         raise ValueError("Could not start the updater")
 
 
+ddns = {"ip": "", "ok": None, "message": "Not configured", "time": 0}
+ddns_http = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"), timeout=30)  # IPv4 only
+
+
+async def ddns_ping():
+    url, key = cfg.get("ddns_url", ""), cfg.get("ddns_key", "")
+    if not url or not key:
+        ddns.update(ok=None, message="Not configured")
+        return
+    try:
+        data = (await ddns_http.post(url, headers={"X-LTD-Key": key})).json()
+        msg = "Updated " + ", ".join(map(str, data["changed"])) if data.get("changed") else str(data.get("message") or "IP unchanged")
+        ddns.update(ok=bool(data.get("ok")), ip=str(data.get("ip") or ddns["ip"]), message=msg)
+    except (httpx.HTTPError, ValueError, AttributeError):
+        ddns.update(ok=False, message="Could not reach the update address")
+    ddns["time"] = int(time.time())
+
+
+async def ddns_loop():
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await ddns_ping()
+        except Exception:
+            ddns.update(ok=False, message="Unexpected error")
+        await asyncio.sleep(max(1, int(cfg.get("ddns_every", 5))) * 60)
+
+
+def apply_ddns(data):
+    url = str(data.get("url", cfg.get("ddns_url", ""))).strip()
+    if url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[^\s?#@]*)?", url):
+        raise ValueError("Enter an https address like https://example.com/ltd-ddns.php")
+    key = str(data.get("key") or cfg.get("ddns_key", ""))
+    if key and len(key) < 16:
+        raise ValueError("Key needs 16+ characters")
+    every = int(data.get("every") or cfg.get("ddns_every", 5))
+    if not 1 <= every <= 1440:
+        raise ValueError("Interval must be 1 to 1440 minutes")
+    cfg.update(ddns_url=url, ddns_key=key, ddns_every=every)
+    save_cfg()
+
+
 def valid_name(name):
     return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name))
 
@@ -232,6 +274,21 @@ async def admin(request, path):
             await install_update()
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
+        return JSONResponse({"ok": True})
+    if path == "api/ddns" and request.method == "GET":
+        return JSONResponse({"url": cfg.get("ddns_url", ""), "every": cfg.get("ddns_every", 5),
+                             "key_set": bool(cfg.get("ddns_key")), **ddns})
+    if path == "api/ddns" and request.method == "POST":
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON required"}, 415)
+        try:
+            data = await request.json()
+            if any(k in data for k in ("url", "key", "every")):
+                apply_ddns(data)
+        except (ValueError, TypeError, AttributeError) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if data.get("run"):
+            await ddns_ping()
         return JSONResponse({"ok": True})
     if path == "api/settings" and request.method == "GET":
         return JSONResponse({"domain": DOMAIN, "token": TOKEN})
@@ -453,6 +510,7 @@ async def main():
                for h, p in (("127.0.0.1", INGRESS_PORT), ("0.0.0.0", LAN_PORT))]
     print(f"LocalToDomain: public 127.0.0.1:{INGRESS_PORT}, dashboard port {LAN_PORT}", flush=True)
     tasks = [asyncio.create_task(s.serve()) for s in servers]
+    ddns_task = asyncio.create_task(ddns_loop())  # noqa: F841 (keeps a reference)
     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for s in servers:
         s.should_exit = True

@@ -25,6 +25,13 @@ details{margin-top:24px}label{display:block;margin:8px 0}code{display:block;over
 <button>Save settings</button></form>
 <p>Client token <input id="token" readonly size="40"> <button id="regen" type="button">Generate new token</button></p>
 <p id="ver"></p><button id="chk" type="button">Check for updates</button> <button id="upd" type="button" hidden>Update now</button>
+<h4>Dynamic DNS</h4>
+<form id="dd">
+<label>Update address <input id="ddurl" placeholder="https://yasserbdj96.com/ltd-ddns.php" size="40"></label>
+<label>Secret key <input id="ddkey" type="password" autocomplete="new-password"></label>
+<label>Check every (minutes) <input id="ddevery" type="number" min="1" max="1440"></label>
+<button>Save</button> <button id="ddrun" type="button">Update now</button></form>
+<p id="ddstat"></p>
 <p>Connect a PC:</p><code id="cmd"></code></details>
 <script>
 const $=id=>document.getElementById(id);
@@ -68,5 +75,11 @@ $("upd").onclick=async()=>{if(!confirm("Install the update now? The dashboard re
  try{await api("/api/update",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
   $("msg").textContent="Updating... this page reloads in 25 seconds.";setTimeout(()=>location.reload(),25000)}
  catch(e){$("msg").textContent=e.message}};
-load();setInterval(load,5000);loadSettings();checkUpdate().catch(()=>{});
+async function loadDdns(){const d=await api("/api/ddns");$("ddurl").value=d.url;$("ddevery").value=d.every;
+ $("ddkey").placeholder=d.key_set?"Saved. Leave empty to keep":"Paste the secret key";
+ $("ddstat").textContent=d.ok===null?d.message:(d.ok?"OK: ":"Problem: ")+d.message+(d.ip?" (IP "+d.ip+")":"")}
+async function saveDdns(run){try{await api("/api/ddns",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:$("ddurl").value,key:$("ddkey").value,every:$("ddevery").value,run})});
+ $("ddkey").value="";$("msg").textContent=run?"Update requested.":"Saved.";loadDdns()}catch(e){$("msg").textContent=e.message}}
+$("dd").onsubmit=e=>{e.preventDefault();saveDdns(false)};$("ddrun").onclick=()=>saveDdns(true);
+load();setInterval(load,5000);loadSettings();checkUpdate().catch(()=>{});loadDdns().catch(()=>{});setInterval(()=>loadDdns().catch(()=>{}),30000);
 </script>
