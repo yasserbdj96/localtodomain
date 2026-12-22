@@ -29,10 +29,20 @@ if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_
     out(400, ['ok' => false, 'message' => 'Not a public IPv4 address: ' . $ip]);
 }
 
+// The IPv4 address this hosting server uses for outgoing requests.
+function outgoing_ip() {
+    $ch = curl_init('https://api.ipify.org');
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4]);
+    $ip = curl_exec($ch);
+    curl_close($ch);
+    return is_string($ip) ? trim($ip) : '';
+}
+
 function api($method, $path, $key, $body = '') {
     $ch = curl_init('https://api.panel.octenium.com' . $path);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_CUSTOMREQUEST => $method,
+        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
         CURLOPT_HTTPHEADER => ['x-api-key: ' . $key, 'Content-Type: application/x-www-form-urlencoded'],
     ]);
     if ($method === 'POST') curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
@@ -41,7 +51,11 @@ function api($method, $path, $key, $body = '') {
     curl_close($ch);
     $data = json_decode((string)$raw, true);
     if ($raw === false || !is_array($data) || ($data['api-status'] ?? '') !== 'success') {
-        out(502, ['ok' => false, 'message' => 'Octenium API error (HTTP ' . $code . ')']);
+        // Only reachable with the correct X-LTD-Key.
+        global $file;
+        out(502, ['ok' => false, 'message' => 'Octenium API error (HTTP ' . $code . ')',
+                  'reply' => substr((string)$raw, 0, 500), 'outgoing_ip' => outgoing_ip(),
+                  'config' => $file, 'api_key_length' => strlen($key)]);
     }
     return $data['api-response'] ?? [];
 }
@@ -51,7 +65,7 @@ function field($r, $keys) {
     return '';
 }
 
-$key = (string)$cfg['api_key'];
+$key = trim((string)$cfg['api_key']);
 $domain = strtolower(rtrim((string)$cfg['domain'], '.'));
 $order = (string)($cfg['order_id'] ?? '');
 if ($order === '') {
