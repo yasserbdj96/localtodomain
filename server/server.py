@@ -134,19 +134,79 @@ async def install_update():
 
 ddns = {"ip": "", "ok": None, "message": "Not configured", "time": 0}
 ddns_http = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"), timeout=30)  # IPv4 only
+PROVIDERS = ("relay", "cloudflare", "webhook")
 
 
-async def ddns_ping():
-    url, key = cfg.get("ddns_url", ""), cfg.get("ddns_key", "")
-    if not url or not key:
+def ddns_provider():
+    return cfg.get("ddns_provider") or ("relay" if cfg.get("ddns_url") else "")
+
+
+async def public_ip():
+    for url in ("https://api.ipify.org", "https://ipv4.icanhazip.com", "https://checkip.amazonaws.com"):
+        try:
+            ip = (await ddns_http.get(url)).text.strip()
+            if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", ip):
+                return ip
+        except httpx.HTTPError:
+            pass
+    raise ValueError("Could not detect your public IP")
+
+
+async def ddns_relay():
+    data = (await ddns_http.post(cfg["ddns_url"], headers={"X-LTD-Key": cfg["ddns_key"]})).json()
+    if not data.get("ok"):
+        raise ValueError(str(data.get("message") or "The relay refused the request"))
+    return data.get("ip", ""), [str(x) for x in data.get("changed", [])]
+
+
+async def ddns_cloudflare(ip):
+    api, h = "https://api.cloudflare.com/client/v4", {"Authorization": "Bearer " + cfg["ddns_cf_token"]}
+    r = (await ddns_http.get(f"{api}/zones", params={"name": DOMAIN}, headers=h)).json()
+    if not r.get("success") or not r.get("result"):
+        raise ValueError("Cloudflare: zone not found, or the token is not allowed to use it")
+    zone, done = r["result"][0]["id"], []
+    for name in [n.strip() for n in cfg.get("ddns_names", "*").split(",") if n.strip()]:
+        fqdn = DOMAIN if name == "@" else f"{name}.{DOMAIN}"
+        found = (await ddns_http.get(f"{api}/zones/{zone}/dns_records", params={"type": "A", "name": fqdn}, headers=h)).json().get("result") or []
+        body = {"type": "A", "name": fqdn, "content": ip, "ttl": 300, "proxied": False}
+        if not found:
+            resp = await ddns_http.post(f"{api}/zones/{zone}/dns_records", json=body, headers=h)
+        elif found[0]["content"] != ip:
+            resp = await ddns_http.put(f"{api}/zones/{zone}/dns_records/{found[0]['id']}", json=body, headers=h)
+        else:
+            continue
+        if not resp.json().get("success"):
+            raise ValueError("Cloudflare refused the update for " + fqdn)
+        done.append(name)
+    return done
+
+
+async def ddns_webhook(ip):
+    auth = (cfg["ddns_user"], cfg.get("ddns_pass", "")) if cfg.get("ddns_user") else None
+    r = await ddns_http.get(cfg["ddns_hook"].replace("{ip}", ip), auth=auth)
+    text = r.text.strip()
+    if r.status_code >= 400 or text.lower().startswith(("ko", "badauth", "abuse", "nohost", "911", "notfqdn", "badagent")):
+        raise ValueError("Provider answered: " + (text[:60] or f"HTTP {r.status_code}"))
+    return [text[:60] or "OK"]
+
+
+async def ddns_ping(force=False):
+    p = ddns_provider()
+    if p not in PROVIDERS:
         ddns.update(ok=None, message="Not configured")
         return
     try:
-        data = (await ddns_http.post(url, headers={"X-LTD-Key": key})).json()
-        msg = "Updated " + ", ".join(map(str, data["changed"])) if data.get("changed") else str(data.get("message") or "IP unchanged")
-        ddns.update(ok=bool(data.get("ok")), ip=str(data.get("ip") or ddns["ip"]), message=msg)
-    except (httpx.HTTPError, ValueError, AttributeError):
-        ddns.update(ok=False, message="Could not reach the update address")
+        if p == "relay":
+            ip, changed = await ddns_relay()
+        else:
+            ip = await public_ip()
+            if ip == ddns["ip"] and ddns["ok"] and not force:
+                ddns["time"] = int(time.time())
+                return
+            changed = await (ddns_cloudflare if p == "cloudflare" else ddns_webhook)(ip)
+        ddns.update(ok=True, ip=ip, message="Updated " + ", ".join(changed) if changed else "IP unchanged")
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError) as exc:
+        ddns.update(ok=False, message=str(exc) if isinstance(exc, ValueError) else "Could not reach the provider")
     ddns["time"] = int(time.time())
 
 
@@ -161,17 +221,34 @@ async def ddns_loop():
 
 
 def apply_ddns(data):
-    url = str(data.get("url", cfg.get("ddns_url", ""))).strip()
-    if url and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[^\s?#@]*)?", url):
-        raise ValueError("Enter an https address like https://example.com/ltd-ddns.php")
-    key = str(data.get("key") or cfg.get("ddns_key", ""))
-    if key and len(key) < 16:
-        raise ValueError("Key needs 16+ characters")
-    every = int(data.get("every") or cfg.get("ddns_every", 5))
+    old = lambda k: cfg.get(k, "")
+    provider = str(data.get("provider", ddns_provider())).strip()
+    if provider and provider not in PROVIDERS:
+        raise ValueError("Unknown provider")
+    url, hook = (str(data.get(k, old(f))).strip() for k, f in (("url", "ddns_url"), ("hook", "ddns_hook")))
+    for u in (url, hook):
+        if u and not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[^\s#@]*)?", u):
+            raise ValueError("Addresses must start with https://")
+    names = str(data.get("names") or old("ddns_names") or "*").strip().lower()
+    if not re.fullmatch(r"(@|\*|[a-z0-9-]+)(\s*,\s*(@|\*|[a-z0-9-]+))*", names):
+        raise ValueError("Records: names like *, cloud, tunnel separated by commas")
+    every = int(data.get("every") or old("ddns_every") or 5)
     if not 1 <= every <= 1440:
         raise ValueError("Interval must be 1 to 1440 minutes")
-    cfg.update(ddns_url=url, ddns_key=key, ddns_every=every)
+    new = {"ddns_provider": provider, "ddns_url": url, "ddns_hook": hook, "ddns_names": names, "ddns_every": every,
+           "ddns_user": str(data.get("user", old("ddns_user"))).strip(),
+           "ddns_key": str(data.get("key") or old("ddns_key")),
+           "ddns_cf_token": str(data.get("cf_token") or old("ddns_cf_token")),
+           "ddns_pass": str(data.get("pass") or old("ddns_pass"))}
+    if provider == "relay" and not (url and len(new["ddns_key"]) >= 16):
+        raise ValueError("Relay needs the update address and a key of 16+ characters")
+    if provider == "cloudflare" and not (new["ddns_cf_token"] and DOMAIN):
+        raise ValueError("Cloudflare needs an API token, and your domain set above")
+    if provider == "webhook" and "{ip}" not in hook:
+        raise ValueError("The update URL must contain {ip}")
+    cfg.update(new)
     save_cfg()
+    ddns.update(ip="", ok=None, message="Saved. Press Update now.")
 
 
 def valid_name(name):
@@ -276,19 +353,21 @@ async def admin(request, path):
             return JSONResponse({"error": str(exc)}, 400)
         return JSONResponse({"ok": True})
     if path == "api/ddns" and request.method == "GET":
-        return JSONResponse({"url": cfg.get("ddns_url", ""), "every": cfg.get("ddns_every", 5),
-                             "key_set": bool(cfg.get("ddns_key")), **ddns})
+        return JSONResponse({"provider": ddns_provider(), "url": cfg.get("ddns_url", ""), "hook": cfg.get("ddns_hook", ""),
+                             "user": cfg.get("ddns_user", ""), "names": cfg.get("ddns_names", "*"),
+                             "every": cfg.get("ddns_every", 5), "key_set": bool(cfg.get("ddns_key")),
+                             "cf_set": bool(cfg.get("ddns_cf_token")), "pass_set": bool(cfg.get("ddns_pass")), **ddns})
     if path == "api/ddns" and request.method == "POST":
         if not request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"error": "JSON required"}, 415)
         try:
             data = await request.json()
-            if any(k in data for k in ("url", "key", "every")):
+            if "provider" in data:
                 apply_ddns(data)
         except (ValueError, TypeError, AttributeError) as exc:
             return JSONResponse({"error": str(exc)}, 400)
         if data.get("run"):
-            await ddns_ping()
+            await ddns_ping(True)
         return JSONResponse({"ok": True})
     if path == "api/settings" and request.method == "GET":
         return JSONResponse({"domain": DOMAIN, "token": TOKEN})

@@ -3,7 +3,7 @@
 return [
     'secret'   => 'CHANGE_ME_to_a_long_random_string',   // same value you enter in the LocalToDomain dashboard
     'api_key'  => 'YOUR_OCTENIUM_API_KEY',               // restrict it to your hosting IP in the Octenium panel
-    'domain'   => 'PUT YOUR DOMAIN HERE',
+    'domain'   => 'YourDomain.com',                                  // your domain name
     'order_id' => '',                                    // leave empty to detect automatically
     'records'  => ['*'],                                 // A records to keep updated. Do NOT add '@' if your website uses it
     'ttl'      => 300,

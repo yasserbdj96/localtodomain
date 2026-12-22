@@ -39,7 +39,7 @@ Keep port **8767** off the internet. Do not forward it on your router.
 - A domain you control, with a wildcard DNS record: `*.example.com` pointing to your public IP
 - Router port forwarding: TCP **80** and **443** to the server
 - A Proxmox host, or any Debian 12 machine
-- For dynamic DNS: a website you control, with PHP and cURL, and a DNS provider with an API (the included script is written for Octenium)
+- For dynamic DNS: a DNS provider that offers an update link or API (Cloudflare, DuckDNS, No-IP and many others)
 
 ## Install
 
@@ -106,7 +106,7 @@ Choose **Tunnel (port on PC)** and enter the port, for example `5001`. The route
 
 - **Domain:** your base domain
 - **Admin password:** change the dashboard password (10+ characters)
-- **Dynamic DNS:** update address, secret key, check interval and status
+- **Dynamic DNS:** provider, credentials, check interval and status
 - **Client token:** view it, or generate a new one. A new token disconnects all clients
 - **Updates:** check for and install new versions
 
@@ -114,24 +114,40 @@ Routes and settings are saved in `/opt/localtodomain/server/data/`. Back up this
 
 ## Dynamic DNS (home IP changes)
 
-If your ISP changes your public IP (for example after a modem restart), your DNS records would point to the old address. LocalToDomain fixes this by itself, using a small PHP script on your own website that updates your DNS records through the Octenium API.
+If your ISP changes your public IP (for example after a modem restart), your DNS records would point to the old address. LocalToDomain can keep them correct by itself. It works with any DNS provider. Open **Settings, Dynamic DNS** in the dashboard and pick one:
+
+| Provider | Use it when | What you enter |
+|---|---|---|
+| **Cloudflare** | Your DNS is on Cloudflare (free) | An API token with "Edit zone DNS" permission, and the records to update (default `*`). Missing records are created |
+| **Custom update URL** | Your provider gives you an update link: DuckDNS, No-IP, DynDNS, Namecheap Dynamic DNS, FreeDNS and many others | The update URL with `{ip}` where the IP goes, plus a username and password if it needs them |
+| **Website relay** | Your DNS or registrar has an API but you want to keep its key on your own website | The address of `ddns/ltd-ddns.php` and a secret key (see below) |
+
+Click **Save**, then **Update now**. The status line shows the last result and IP. The server checks on start and then every few minutes (you choose the interval), and contacts the provider only when your IP changes.
+
+**Examples of update URLs**
 
 ```
-LocalToDomain server --POST (secret key)--> ltd-ddns.php on your website --> Octenium API --> updates the * A record
+DuckDNS:   https://www.duckdns.org/update?domains=NAME&token=TOKEN&ip={ip}
+DynDNS:    https://members.dyndns.org/nic/update?hostname=home.example.com&myip={ip}   (with username and password)
+Namecheap: https://dynamicdns.park-your-domain.com/update?host=*&domain=example.com&password=KEY&ip={ip}
 ```
 
-The script reads your current IP from the request itself, compares it with your DNS records, and changes them only if needed. The Octenium API key stays on your website, where you can restrict it to your hosting IP.
+If your DNS provider offers no dynamic DNS and you cannot move to Cloudflare, create a free name at a dynamic DNS service such as DuckDNS, then change your `*` record from **A** to **CNAME** pointing at that name.
 
-**Set up**
+The server detects its own public IPv4 address, so a public IPv4 address is required (not behind CGNAT).
 
-1. In the Octenium panel, create an **API key** and restrict it to your hosting's IP. Your account must be verified.
-2. Upload `ddns/ltd-ddns.php` to your main website, for example `https://example.com/ltd-ddns.php`. Do not put it on a name covered by your wildcard record, or it could not repair itself when your IP is wrong.
-3. Copy `ddns/ltd-ddns-config.sample.php` to `ltd-ddns-config.php`, one folder **above** the web folder (above `public_html`), and fill it in:
+### Website relay (optional)
+
+A small PHP script on your own website receives the server's request, reads the IP from it, and updates your DNS records through your provider's API. The API key stays on your website, where you can restrict it to your hosting IP. The included script is written for the **Octenium** API. For another provider, only its API calls need to change.
+
+1. Create an API key at your DNS provider and, if possible, restrict it to your hosting IP.
+2. Upload `ddns/ltd-ddns.php` to your main website, for example `https://example.com/ltd-ddns.php`. Do not use a name covered by your wildcard record, or it could not repair itself when your IP is wrong.
+3. Copy `ddns/ltd-ddns-config.sample.php` to `ltd-ddns-config.php`, one folder **above** the web folder, and fill it in:
 
    | Setting | Meaning |
    |---|---|
    | `secret` | A long random string (32+ characters). You enter the same value in the dashboard |
-   | `api_key` | Your Octenium API key |
+   | `api_key` | Your provider's API key |
    | `domain` | Your domain |
    | `order_id` | Leave empty to detect it automatically |
    | `records` | A records to keep updated. Default `['*']`. Do not add `'@'` if your website uses it |
@@ -144,12 +160,10 @@ The script reads your current IP from the request itself, compares it with your 
    curl -s -X POST -H "X-LTD-Key: YOUR_SECRET" https://example.com/ltd-ddns.php
    ```
 
-   It should return `"ok":true`, your IP, and which records changed. Add `?action=records` to the address to see the raw records Octenium returns.
-5. In the dashboard, open **Settings, Dynamic DNS**. Enter the update address and the secret, set how often to check (5 minutes is fine), and click **Save** and **Update now**. The status line shows the last result and IP.
+   It should return `"ok":true`, your IP, and which records changed. Add `?action=records` to the address to see the raw records the provider returns.
+5. In the dashboard, choose **Website relay**, enter the address and secret, and click **Save** and **Update now**.
 
-The server checks on start and then every few minutes. After a modem restart, your records are corrected within that interval.
-
-The script only updates records that already exist and never creates or deletes any. It needs a public IPv4 address, so the server contacts your website over IPv4.
+The script only updates records that already exist, and it never deletes any.
 
 ## Using the client
 
@@ -200,7 +214,7 @@ The server needs to reach `github.com`. The first time you move from an older ma
 - The dashboard is on the LAN-only port 8767 and protected by a hashed password.
 - The client token is compared safely and kept out of the logs.
 - The client forwards only to `127.0.0.1` and only to the ports you allow.
-- The dynamic DNS script accepts only POST requests with the secret key, and it keeps your DNS API key on your website, not on the server.
+- Dynamic DNS credentials are stored on the server in a file only root can read. With the website relay, your DNS API key stays on your website instead, and the script accepts only POST requests with the secret key.
 - Certificates are issued only for subdomains you added.
 - Update downloads are verified against `SHA256SUMS`. This catches corrupted files. It does not protect against a compromised GitHub account, so enable two-factor authentication there.
 
@@ -232,7 +246,7 @@ Outputs are written to `dist/` (the template goes to `/var/lib/vz/template/cache
 VERSION               Version number (single source of truth)
 REPO                  GitHub repo, used by the updaters (set by the workflow)
 server/               Server, dashboard and systemd unit
-ddns/                 PHP script and sample config for dynamic DNS (upload to your website)
+ddns/                 Optional PHP relay script and sample config for dynamic DNS
 client/               Client
 build/                Build and release scripts
 .github/workflows/    Release automation
@@ -249,9 +263,11 @@ build/                Build and release scripts
 | "Cannot reach GitHub" when updating | The server can reach `github.com` (check Pi-hole or firewall) |
 | Update does not apply | `journalctl -u ltd-update -n 30` |
 | Sites stop working after a modem restart | Dynamic DNS status in **Settings**. Click **Update now** |
-| Dynamic DNS says "Wrong key" | The secret in the dashboard matches `secret` in `ltd-ddns-config.php` |
-| Dynamic DNS says "Octenium API error" | The API key is valid, your account is verified, and the key allows your hosting IP |
-| Dynamic DNS says "Unknown record format" | Call the script with `?action=records` and check the record fields |
+| Dynamic DNS says "Could not detect your public IP" | The server has internet access and is not behind CGNAT |
+| Dynamic DNS says "Provider answered: ..." | The update URL, username and password are correct |
+| Dynamic DNS says "Cloudflare: zone not found" | The domain is set in Settings, and the token can edit that zone's DNS |
+| Relay says "Wrong key" | The secret in the dashboard matches `secret` in `ltd-ddns-config.php` |
+| Relay says "Unknown record format" | Call the script with `?action=records` and check the record fields |
 
 Useful commands inside the server container:
 
