@@ -26,6 +26,7 @@ Internet -> Caddy (HTTPS, ports 80/443) -> LocalToDomain server (127.0.0.1:8766)
                                               `-- Tunnel route -> WebSocket -> client on your PC -> 127.0.0.1:PORT
 ```
 
+
 | Port | Where | Purpose |
 |---|---|---|
 | 80, 443 | Caddy | Public HTTP and HTTPS |
