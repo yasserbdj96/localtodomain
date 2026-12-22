@@ -1,5 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>LocalToDomain</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxMzYzZGYiLz48cGF0aCBkPSJNOSAzNyAyMiAyNmwxMyAxMXYxN0g5eiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMiAyMEMyMyAxMSAzNCA5IDQxIDE0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSI0OCIgY3k9IjIxIiByPSI4IiBmaWxsPSIjM2VjZjlhIi8+PC9zdmc+">
 <style>
 :root{color-scheme:light dark;--bg:#f3f6f8;--card:#fff;--ink:#14202b;--mute:#5d6b78;--line:#d8e0e7;--go:#1363df;--ok:#0a7d5a;--bad:#b3362b}
 @media(prefers-color-scheme:dark){:root{--bg:#0f1720;--card:#17222e;--ink:#e6edf3;--mute:#93a4b4;--line:#2a3947;--go:#5b9cff;--ok:#3ecf9a;--bad:#ff8277}}
@@ -26,7 +27,7 @@ code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
 #msg:empty{display:none}.good{color:var(--ok)}.badtxt{color:var(--bad)}
 @media(max-width:560px){li{grid-template-columns:1fr auto}.wire{display:none}li>code{grid-row:2}}
 </style>
-<header><div><h1>LocalToDomain</h1><div class="mute">Local services. Public domains.</div></div><div id="sum" class="mute"></div></header>
+<header><div class="row"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxMzYzZGYiLz48cGF0aCBkPSJNOSAzNyAyMiAyNmwxMyAxMXYxN0g5eiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMiAyMEMyMyAxMSAzNCA5IDQxIDE0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSI0OCIgY3k9IjIxIiByPSI4IiBmaWxsPSIjM2VjZjlhIi8+PC9zdmc+" width="48" height="48" alt=""><div><h1>LocalToDomain</h1><div class="mute">Local services. Public domains.</div></div></div><div id="sum" class="mute"></div></header>
 <nav role="tablist">
 <button role="tab" data-tab="routes" aria-selected="true">Routes</button>
 <button role="tab" data-tab="dns">Dynamic DNS</button>
