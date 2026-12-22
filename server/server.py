@@ -112,7 +112,7 @@ async def install_update():
     repo, ver = await latest_version()
     if vt(ver) <= vt(VERSION):
         raise ValueError("Already up to date")
-    name = f"localtodomain-server_{ver}_all.deb"
+    name = f"{repo.split('/')[1]}-deb-{ver}.deb"
     base = f"https://github.com/{repo}/releases/download/v{ver}/"
     deb = (await fetch(base + name)).content
     sums = (await fetch(base + "SHA256SUMS")).text

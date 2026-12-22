@@ -42,13 +42,14 @@ def self_update():
     if not getattr(sys, "frozen", False):
         sys.exit(f"Version {ver} is available. Run git pull, or download localtodomain.exe.")
     base = f"https://github.com/{repo}/releases/download/v{ver}/"
+    name = f"{repo.split('/')[1]}-win-{ver}.exe"
     try:
-        exe_data = httpx.get(base + "localtodomain.exe", follow_redirects=True, timeout=120)
+        exe_data = httpx.get(base + name, follow_redirects=True, timeout=120)
         sums = httpx.get(base + "SHA256SUMS", follow_redirects=True, timeout=30)
         exe_data.raise_for_status(); sums.raise_for_status()
     except httpx.HTTPError:
         sys.exit("Download failed.")
-    want = next((l.split()[0] for l in sums.text.splitlines() if l.endswith("localtodomain.exe")), "")
+    want = next((l.split()[0] for l in sums.text.splitlines() if l.endswith(name)), "")
     if hashlib.sha256(exe_data.content).hexdigest() != want:
         sys.exit("Checksum mismatch, update cancelled.")
     exe = Path(sys.executable)
