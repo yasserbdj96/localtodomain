@@ -13,11 +13,16 @@ bash "$HERE/build-deb.sh"
 DEB="$TOP/dist/localtodomain-server_${VERSION}_all.deb"
 
 ROOT="$(mktemp -d /var/tmp/ltd-build.XXXXXX)"
-cleanup() { umount "$ROOT/proc" 2>/dev/null || true; rm -rf "$ROOT"; }
+cleanup() {
+  umount -l "$ROOT/dev" "$ROOT/proc" 2>/dev/null || true
+  if mountpoint -q "$ROOT/dev" || mountpoint -q "$ROOT/proc"; then echo "Still mounted, not deleting $ROOT"; return; fi
+  rm -rf --one-file-system "$ROOT"
+}
 trap cleanup EXIT
 
 tar --zstd -xpf "$BASE" --numeric-owner --xattrs --xattrs-include='*' -C "$ROOT"
 mount -t proc proc "$ROOT/proc"
+mount --bind /dev "$ROOT/dev"
 cp --remove-destination /etc/resolv.conf "$ROOT/etc/resolv.conf"
 printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"; chmod +x "$ROOT/usr/sbin/policy-rc.d"
 cp "$DEB" "$ROOT/tmp/ltd.deb"
@@ -35,7 +40,7 @@ CH
 
 rm -rf "$ROOT/tmp/ltd.deb" "$ROOT/var/lib/apt/lists/"* "$ROOT/usr/sbin/policy-rc.d" "$ROOT/root/.cache"
 : > "$ROOT/etc/resolv.conf"; : > "$ROOT/etc/machine-id"
-umount "$ROOT/proc"
+umount "$ROOT/dev" "$ROOT/proc"
 
 tar --zstd -cpf "$OUT" --numeric-owner --xattrs --xattrs-include='*' -C "$ROOT" .
 echo "Template ready: $OUT"
