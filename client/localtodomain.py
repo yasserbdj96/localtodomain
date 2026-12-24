@@ -2,7 +2,7 @@
 Example: python localtodomain.py --server 192.168.1.106:8767 --token TOKEN --allow 5001,8000
          python localtodomain.py --server tunnel.example.com --expose serv1=5001
 Token can also be set with the LTD_TOKEN environment variable."""
-import argparse, asyncio, base64, hashlib, json, os, re, sys
+import argparse, asyncio, base64, getpass, hashlib, json, os, platform, re, socket, sys, uuid
 from pathlib import Path
 
 import httpx, websockets
@@ -72,6 +72,38 @@ def server_url(s):
     return f"{'wss' if port in ('', '443') else 'ws'}://{s.rstrip('/')}/connect"
 
 
+def machine_id():
+    """A random ID kept in the home folder, so the server can recognise this PC."""
+    path = Path.home() / ".localtodomain-id"
+    try:
+        saved = path.read_text().strip()
+        if saved:
+            return saved
+    except OSError:
+        pass
+    new = uuid.uuid4().hex
+    try:
+        path.write_text(new)
+    except OSError:
+        new = hashlib.sha256(f"{uuid.getnode()}{socket.gethostname()}".encode()).hexdigest()[:32]
+    return new
+
+
+def pc_info(ws):
+    try:
+        user = getpass.getuser()
+    except Exception:
+        user = ""
+    address = ws.transport.get_extra_info("sockname") if ws.transport else None
+    return {"id": machine_id(), "host": socket.gethostname(), "user": user,
+            "os": f"{platform.system()} {platform.release()}", "version": VERSION,
+            "lan_ip": address[0] if address else ""}
+
+
+STOPPED = {4001: "Disconnected by the server administrator.",
+           4003: "This PC is blocked by the server administrator."}
+
+
 async def handle(ws, http, m, allow):
     port, path = m.get("port"), str(m.get("path", ""))
     out = {"type": "http_response", "id": m.get("id"), "status": 502, "header_list": [], "body": ""}
@@ -105,7 +137,7 @@ async def run(args, allow, expose):
                 async with websockets.connect(url, max_size=None, ping_interval=20) as ws:
                     delay = 1
                     print("LocalToDomain: connected. Allowed ports:", allow, flush=True)
-                    await ws.send(json.dumps({"type": "hello", "allow": allow}))
+                    await ws.send(json.dumps({"type": "hello", "allow": allow, **pc_info(ws)}))
                     for name, port in expose:
                         await ws.send(json.dumps({"type": "register", "name": name, "port": port}))
                     async for raw in ws:
@@ -114,6 +146,10 @@ async def run(args, allow, expose):
                             asyncio.create_task(handle(ws, http, m, allow))
                         elif m.get("type") == "registered":
                             print(m["url"] if m.get("ok") else f"Could not register {m['name']}: {m['error']}", flush=True)
+            except websockets.ConnectionClosed as exc:
+                if exc.rcvd and exc.rcvd.code in STOPPED:
+                    sys.exit(STOPPED[exc.rcvd.code])
+                print("Disconnected:", exc, flush=True)
             except websockets.InvalidStatus:
                 print("Server rejected the connection. Check the token.", flush=True)
             except Exception as exc:

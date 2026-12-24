@@ -103,6 +103,26 @@ Paths are preserved: `https://cloud.example.com/home` opens `http://192.168.1.10
 
 Choose **Tunnel (port on PC)** and enter the port, for example `5001`. The route shows **Online** when a connected client allows that port.
 
+### Pause and start a route
+
+Click **Pause** on a route to stop serving it without removing it. Visitors get "This address is paused". Click **Start** to serve it again. The choice is kept after a restart.
+
+### Connected PCs
+
+Each PC shows its name, user, system, addresses, ports, routes and usage (tunnel requests and data).
+
+| Button | What it does |
+|---|---|
+| **Pause** | The PC stays connected but receives no requests |
+| **Disconnect** | Closes the connection and stops the client. It can be started again |
+| **Block** | Stops the client and refuses it until you click **Unblock** |
+
+Block relies on an ID that the client sends. Someone who has the token and changes the client can get around it, so generate a new token to revoke access for certain. Old clients must be updated to show details and to stop on **Disconnect**.
+
+### Status and History
+
+**Status** shows 90 days of uptime per route, checked every minute. A direct route is online when its target port accepts a connection. A tunnel route is online when a PC that allows its port is connected. Paused time does not count against uptime. **History** shows requests per day and recent events. Both are saved in `server/data/stats.json`.
+
 ### Settings
 
 - **Domain:** your base domain

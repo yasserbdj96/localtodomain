@@ -25,11 +25,21 @@ code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
 #cmd{display:block;background:var(--bg);padding:12px;border-radius:8px;margin:8px 0}
 #msg{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;width:max-content;max-width:92%}
 #msg:empty{display:none}.good{color:var(--ok)}.badtxt{color:var(--bad)}
-@media(max-width:560px){li{grid-template-columns:1fr auto}.wire{display:none}li>code{grid-row:2}}
+@media(max-width:560px){li{grid-template-columns:1fr}.wire{display:none}}
+.paused .wire{border-top:2px dotted var(--mute)}
+.item{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.item:first-child{border:0}
+.top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.item .row{margin-top:8px}
+.bars{display:flex;gap:1px;height:32px;margin:8px 0 4px}
+.bars i{flex:1;background:var(--line);border-radius:1px}.bars i.g{background:var(--ok)}.bars i.a{background:#d89614}.bars i.r{background:var(--bad)}.bars i.p{background:var(--mute)}
+.bars i:hover{opacity:.6}.traffic{height:80px;align-items:flex-end;gap:3px}.traffic i{background:var(--go);min-height:2px}
+#banner{font-weight:600;font-size:18px}
 </style>
 <header><div class="row"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxMzYzZGYiLz48cGF0aCBkPSJNOSAzNyAyMiAyNmwxMyAxMXYxN0g5eiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMiAyMEMyMyAxMSAzNCA5IDQxIDE0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSI0OCIgY3k9IjIxIiByPSI4IiBmaWxsPSIjM2VjZjlhIi8+PC9zdmc+" width="48" height="48" alt=""><div><h1>LocalToDomain</h1><div class="mute">Local services. Public domains.</div></div></div><div id="sum" class="mute"></div></header>
 <nav role="tablist">
 <button role="tab" data-tab="routes" aria-selected="true">Routes</button>
+<button role="tab" data-tab="pcs">Connected PCs</button>
+<button role="tab" data-tab="status">Status</button>
+<button role="tab" data-tab="hist">History</button>
 <button role="tab" data-tab="dns">Dynamic DNS</button>
 <button role="tab" data-tab="set">Settings</button>
 </nav>
@@ -43,8 +53,22 @@ code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
 <button class="main">Add route</button>
 </form></section>
 <section><h2>Routes</h2><ul id="list"></ul></section>
-<section><h2>Connected PCs</h2><div id="pcs" class="mute"></div>
+</div>
+
+<div data-view="pcs" hidden>
+<section><h2>PCs</h2><div id="pcs"></div></section>
+<section><h2>Connect a PC</h2><div class="mute">Run this on the PC you want to connect:</div>
 <code id="cmd"></code><button id="copycmd" type="button">Copy command</button></section>
+</div>
+
+<div data-view="status" hidden>
+<section><div id="banner"></div><small>Checked every minute. Pick a bar to see that day.</small></section>
+<section id="status"></section>
+</div>
+
+<div data-view="hist" hidden>
+<section><h2>Requests in the last 30 days</h2><div id="traffic" class="bars traffic"></div><small id="trafficinfo"></small></section>
+<section><h2>Events</h2><div id="events"></div></section>
 </div>
 
 <div data-view="dns" hidden>
@@ -77,12 +101,13 @@ code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
 
 <script>
 const $=id=>document.getElementById(id);
-let timer,command="";
+let timer,command="",current={};
 function say(t){$("msg").textContent=t;clearTimeout(timer);timer=setTimeout(()=>$("msg").textContent="",5000)}
 const fail=e=>say(e.message);
 function tab(n){
  document.querySelectorAll("[data-view]").forEach(v=>v.hidden=v.dataset.view!==n);
- document.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-selected",b.dataset.tab===n))}
+ document.querySelectorAll("[data-tab]").forEach(b=>b.setAttribute("aria-selected",b.dataset.tab===n));
+ if(n==="status"||n==="hist")loadHistory()}
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>tab(b.dataset.tab));
 async function api(path,opt){
  const r=await fetch(path,opt),d=await r.json().catch(()=>({error:"Request failed (HTTP "+r.status+")"}));
@@ -94,18 +119,77 @@ $("type").onchange=hint;
 async function load(){
  try{
   const d=await api("/api/routes");
+  current=Object.fromEntries(d.routes.map(x=>[x.name,x.state]));
   $("list").replaceChildren(...d.routes.map(x=>{
-   const li=el("li","",x.online?"up":""),pub=el("div"),a=el("a",x.url.replace("https://","")),end=el("div","","row");
+   const li=el("li","",x.state==="up"?"up":x.state==="paused"?"paused":""),pub=el("div"),a=el("a",x.url.replace("https://","")),end=el("div","","row");
    a.href=x.url;a.target="_blank";a.rel="noopener";
-   pub.append(a,el("br"),el("small",x.type));
-   end.append(el("span",x.online?"Online":"Offline",x.online?"good":"badtxt"));
-   if(x.saved){const b=el("button","Remove");b.setAttribute("aria-label","Remove "+x.name);
-    b.onclick=()=>{if(confirm("Remove "+x.name+"?"))api("/api/routes/"+encodeURIComponent(x.name),{method:"DELETE"}).then(load).catch(fail)};end.append(b)}
+   pub.append(a,el("br"),el("small",x.type+", "+x.today+" requests today"));
+   end.append(el("span",{up:"Online",down:"Offline",paused:"Paused"}[x.state],{up:"good",down:"badtxt",paused:"mute"}[x.state]));
+   const path="/api/routes/"+encodeURIComponent(x.name),verb=x.paused?"Start":"Pause";
+   end.append(button(verb,verb+" "+x.name,()=>post(path+(x.paused?"/resume":"/pause"),{}).then(load)));
+   if(x.saved)end.append(button("Remove","Remove "+x.name,()=>confirm("Remove "+x.name+"? Its history is deleted too.")&&api(path,{method:"DELETE"}).then(load)));
    li.append(pub,el("span","","wire"),el("code",x.target),end);return li}));
   if(!d.routes.length)$("list").append(el("li","No routes yet. Add one with the form on this page."));
-  $("sum").textContent=d.routes.filter(x=>x.online).length+" of "+d.routes.length+" routes online";
-  $("pcs").textContent=d.clients.map(c=>c.ip+" (ports: "+c.allow+")").join(", ")||"No PC connected. Run this on the PC you want to connect:";
+  $("sum").textContent=d.routes.filter(x=>x.state==="up").length+" of "+d.routes.length+" routes online";
+  await loadPcs();
  }catch(e){$("sum").textContent="Cannot load routes";fail(e)}
+}
+function button(text,label,action){
+ const b=el("button",text);b.type="button";b.setAttribute("aria-label",label);
+ b.onclick=()=>Promise.resolve(action()).catch(fail);return b}
+const when=t=>new Date(t*1000).toLocaleString();
+const size=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1024&&i<4){n/=1024;i++}return(i?n.toFixed(1):n)+" "+u[i]};
+async function loadPcs(){
+ const d=await api("/api/pcs");
+ $("pcs").replaceChildren(...d.pcs.map(p=>{
+  const box=el("div","","item"),top=el("div","","top"),row=el("div","","row"),name=p.host||p.ip;
+  const state=p.blocked?["Blocked","badtxt"]:!p.online?["Offline","mute"]:p.paused?["Paused","mute"]:["Online","good"];
+  top.append(el("strong",name+(p.user?" ("+p.user+")":"")),el("span",...state));
+  const line=t=>box.append(el("div",t,"mute"));
+  box.append(top);
+  line("Public or LAN address: "+p.ip+(p.lan_ip&&p.lan_ip!==p.ip?", own address: "+p.lan_ip:""));
+  line(p.os?p.os+", client "+p.version:"Old client: update it to see PC details");
+  line(p.online?"Connected since "+when(p.since)+". Ports: "+(p.allow==="any"?"any":p.allow.join(", ")||"none"):"Last seen "+when(p.last_seen));
+  if(p.routes.length)line("Serves: "+p.routes.join(", "));
+  line(p.requests+" requests ("+p.errors+" errors), "+size(p.sent)+" sent, "+size(p.received)+" received, since "+when(p.first_seen));
+  const act=(text,action,ask)=>row.append(button(text,text+" "+name,()=>(!ask||confirm(ask))&&post("/api/pcs",{key:p.key,action}).then(load)));
+  if(!p.blocked)act(p.paused?"Resume":"Pause",p.paused?"resume":"pause");
+  if(p.online)act("Disconnect","disconnect","Disconnect "+name+"? Its client stops"+(p.os?".":", but an old client reconnects."));
+  if(p.blocked)act("Unblock","unblock");else act("Block","block","Block "+name+"? It cannot connect until you unblock it.");
+  if(!p.online&&!p.blocked)act("Forget","forget","Forget "+name+" and its usage numbers?");
+  box.append(row);return box}));
+ if(!d.pcs.length)$("pcs").append(el("div","No PC has connected yet.","mute"));
+}
+function dayBar(day,v,info){
+ const i=el("i");let text=day+": no data";
+ if(v){const total=v.up+v.down;
+  if(!total){i.className="p";text=day+": paused all day"}
+  else{const pct=100*v.up/total;i.className=pct>=99.5?"g":pct>=95?"a":"r";
+   text=day+": "+pct.toFixed(1)+"% online"+(v.down?", offline about "+v.down+" min":"")+(v.paused?", paused about "+v.paused+" min":"")}}
+ i.title=text;i.onclick=()=>info.textContent=text;return i}
+async function loadHistory(){
+ try{
+  const d=await api("/api/history");
+  let down=0,paused=0;
+  $("status").replaceChildren(...d.routes.map(r=>{
+   const box=el("div","","item"),top=el("div","","top"),bars=el("div","","bars"),foot=el("div","","top"),info=el("small");
+   let up=0,all=0;r.days.forEach(v=>{if(v){up+=v.up;all+=v.up+v.down}});
+   const now=current[r.name];if(now==="down")down++;if(now==="paused")paused++;
+   top.append(el("strong",r.name),el("span",{up:"Operational",down:"Offline",paused:"Paused"}[now]||"",{up:"good",down:"badtxt"}[now]||"mute"));
+   bars.append(...r.days.map((v,n)=>dayBar(d.days[n],v,info)));
+   foot.append(el("small","90 days ago"),el("small",all?(100*up/all).toFixed(2)+"% uptime":"No data yet"),el("small","Today"));
+   box.append(top,bars,foot,info);return box}));
+  if(!d.routes.length)$("status").append(el("div","No routes to watch yet.","mute"));
+  $("banner").textContent=down?down+(down>1?" routes are":" route is")+" offline":paused?paused+(paused>1?" routes are":" route is")+" paused":"All routes operational";
+  $("banner").className=down?"badtxt":paused||!d.routes.length?"mute":"good";
+  $("banner").hidden=!d.routes.length;
+  const counts=d.requests.slice(-30),days=d.days.slice(-30),max=Math.max(1,...counts);
+  $("traffic").replaceChildren(...counts.map((c,n)=>{const i=el("i"),text=days[n]+": "+c+" requests";
+   i.style.height=100*c/max+"%";i.title=text;i.onclick=()=>$("trafficinfo").textContent=text;return i}));
+  $("trafficinfo").textContent=counts.reduce((a,b)=>a+b,0)+" requests in total. Today: "+counts[29]+".";
+  $("events").replaceChildren(...d.events.map(e=>{const box=el("div","","item");box.append(el("div",e.text),el("small",when(e.time)));return box}));
+  if(!d.events.length)$("events").append(el("div","Nothing has happened yet.","mute"));
+ }catch(e){fail(e)}
 }
 $("f").onsubmit=async e=>{e.preventDefault();
  try{await post("/api/routes",{name:$("name").value,type:$("type").value,target:$("target").value});
@@ -145,6 +229,6 @@ async function saveDdns(run){
  try{await post("/api/ddns",{provider:$("ddp").value,url:$("ddurl").value,key:$("ddkey").value,hook:$("ddhook").value,user:$("dduser").value,pass:$("ddpass").value,cf_token:$("cftoken").value,names:$("ddnames").value,every:$("ddevery").value,run});
   ["ddkey","cftoken","ddpass"].forEach(i=>$(i).value="");say(run?"Update requested.":"Saved.");await loadDdns()}catch(e){fail(e)}}
 $("dd").onsubmit=e=>{e.preventDefault();saveDdns(false)};$("ddrun").onclick=()=>saveDdns(true);
-load();setInterval(load,5000);loadSettings().catch(fail);checkUpdate();loadDdns().catch(fail);setInterval(()=>loadDdns(true).catch(()=>{}),30000);
+load();setInterval(load,5000);setInterval(()=>{if(!document.querySelector("[data-view=status]").hidden||!document.querySelector("[data-view=hist]").hidden)loadHistory()},60000);loadSettings().catch(fail);checkUpdate();loadDdns().catch(fail);setInterval(()=>loadDdns(true).catch(()=>{}),30000);
 </script>
 </html>

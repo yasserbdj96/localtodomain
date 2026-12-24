@@ -12,6 +12,7 @@ LAN_PORT = int(os.getenv("LTD_LAN_PORT", "8767"))
 BASE = Path(__file__).parent
 DATA = Path(os.getenv("LTD_DATA", BASE / "data" / "routes.json"))
 SETTINGS = DATA.with_name("settings.json")
+STATS = DATA.with_name("stats.json")
 
 
 def hash_pw(pw, salt=None):
@@ -268,15 +269,110 @@ def is_lan(conn):
     return conn.scope["server"][1] == LAN_PORT
 
 
+# ---------- pause state, usage and history ----------
+KEEP_DAYS = 90
+CHECK_EVERY = 60  # seconds between status checks
+stats = {"paused_routes": [], "users": {}, "history": {}, "traffic": {}, "events": []}
+try:
+    stats.update(json.loads(STATS.read_text()))
+except (OSError, ValueError):
+    pass
+health = {}   # route name -> "up" | "down" | "paused"
+sockets_open = {}  # route name -> open direct WebSockets
+
+
+def today():
+    return time.strftime("%Y-%m-%d")
+
+
+def save_stats():
+    oldest = time.strftime("%Y-%m-%d", time.localtime(time.time() - KEEP_DAYS * 86400))
+    for days in [*stats["history"].values(), stats["traffic"]]:
+        for day in [d for d in days if d < oldest]:
+            del days[day]
+    STATS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(stats))
+    tmp.replace(STATS)
+
+
+def log_event(text):
+    stats["events"] = [{"time": int(time.time()), "text": text}] + stats["events"][:199]
+
+
+def user_of(client):
+    return stats["users"].get(client["key"], {})
+
+
+def count_request(name, status, client=None, received=0, sent=0):
+    day = stats["traffic"].setdefault(today(), {})
+    day[name] = day.get(name, 0) + 1
+    if client:
+        u = user_of(client)
+        if u:
+            u["requests"] += 1
+            u["errors"] += status >= 500
+            u["received"] += received
+            u["sent"] += sent
+            u["last_seen"] = int(time.time())
+
+
+async def route_state(name, route):
+    if name in stats["paused_routes"]:
+        return "paused"
+    if route["type"] == "tunnel":
+        if client_for(name)[0]:
+            return "up"
+        held = any(user_of(c).get("paused") and serves(c, name, route) for c in clients.values())
+        return "paused" if held else "down"
+    u = urlsplit(route["target"])
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(u.hostname, u.port or (443 if u.scheme == "https" else 80)), 3)
+        writer.close()
+        return "up"
+    except (OSError, asyncio.TimeoutError, ValueError):
+        return "down"
+
+
+async def check_routes(sample=False):
+    """Refresh route status. With sample=True, also add it to the daily history."""
+    routes = {**live, **saved}
+    states = await asyncio.gather(*(route_state(n, r) for n, r in routes.items()))
+    for name, state in zip(routes, states):
+        before = health.get(name)
+        if before and before != state and "paused" not in (before, state):
+            log_event(f"Route {name} " + ("is back online" if state == "up" else "went offline"))
+        health[name] = state
+        if sample:
+            day = stats["history"].setdefault(name, {}).setdefault(today(), {"up": 0, "down": 0, "paused": 0})
+            day[state] += 1
+
+
+async def monitor_loop():
+    await asyncio.sleep(10)  # give clients time to reconnect after a restart
+    while True:
+        try:
+            await check_routes(sample=True)
+            save_stats()
+        except Exception as exc:
+            print("Status check failed:", exc, flush=True)
+        await asyncio.sleep(CHECK_EVERY)
+
+
+def serves(client, name, route):
+    if "client" in route:
+        return client["id"] == route["client"]
+    return client["allow"] == "any" or route["port"] in client["allow"]
+
+
 def client_for(name):
     """Find the connected client that serves a tunnel route."""
     route = saved.get(name) or live.get(name)
     if not route or route["type"] != "tunnel":
         return None, None
-    if "client" in route:
-        return clients.get(route["client"]), route["port"]
     for c in clients.values():
-        if c["allow"] == "any" or route["port"] in c["allow"]:
+        if serves(c, name, route) and not user_of(c).get("paused"):
             return c, route["port"]
     return None, route["port"]
 
@@ -302,14 +398,89 @@ async def admin(request, path):
     if path == "" and request.method == "GET":
         return FileResponse(BASE / "dashboard.html")
     if path == "api/routes" and request.method == "GET":
+        routes = {**live, **saved}
+        if any(n not in health for n in routes):
+            await check_routes()
         rows = []
-        for name, r in {**live, **saved}.items():
-            online = r["type"] == "direct" or client_for(name)[0] is not None
-            rows.append({"name": name, "type": r["type"], "online": online,
+        for name, r in routes.items():
+            state = health.get(name, "down")
+            if r["type"] == "tunnel" or name in stats["paused_routes"]:
+                state = await route_state(name, r)  # instant for these, no network needed
+            elif state == "paused":
+                state = await route_state(name, r)
+                health[name] = state
+            rows.append({"name": name, "type": r["type"], "state": state,
+                         "paused": name in stats["paused_routes"],
                          "target": r.get("target") or f"PC port {r['port']}",
-                         "url": f"https://{name}.{DOMAIN}", "saved": name in saved})
-        return JSONResponse({"routes": rows, "clients": [
-            {"ip": c["ip"], "allow": c["allow"]} for c in clients.values()]})
+                         "url": f"https://{name}.{DOMAIN}", "saved": name in saved,
+                         "today": stats["traffic"].get(today(), {}).get(name, 0)})
+        return JSONResponse({"routes": rows})
+    if path == "api/pcs" and request.method == "GET":
+        pcs = []
+        for key, u in stats["users"].items():
+            mine = [c for c in clients.values() if c["key"] == key]
+            allow = "any" if any(c["allow"] == "any" for c in mine) else sorted(
+                {p for c in mine for p in c["allow"]})
+            pcs.append({**u, "key": key, "online": bool(mine), "allow": allow,
+                        "since": min((c["since"] for c in mine), default=0),
+                        "routes": [n for n, r in {**live, **saved}.items()
+                                   if r["type"] == "tunnel" and any(serves(c, n, r) for c in mine)]})
+        pcs.sort(key=lambda p: (not p["online"], -p["last_seen"]))
+        return JSONResponse({"pcs": pcs})
+    if path == "api/pcs" and request.method == "POST":
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON required"}, 415)
+        try:
+            data = await request.json()
+            key, action = str(data["key"]), str(data["action"])
+            u = stats["users"][key]
+        except (KeyError, ValueError, TypeError):
+            return JSONResponse({"error": "That PC was not found"}, 404)
+        label = u["host"] or u["ip"]
+        mine = [c for c in clients.values() if c["key"] == key]
+        if action in ("pause", "resume"):
+            u["paused"] = action == "pause"
+        elif action in ("block", "unblock"):
+            u["blocked"] = action == "block"
+        elif action == "forget" and not mine and not u["blocked"]:
+            del stats["users"][key]
+        elif action != "disconnect":
+            return JSONResponse({"error": "That action is not possible now"}, 400)
+        done = {"pause": "paused", "resume": "resumed", "block": "blocked", "unblock": "unblocked",
+                "disconnect": "disconnected", "forget": "removed from the list"}[action]
+        log_event(f"PC {label} {done} by admin")
+        if action in ("disconnect", "block"):
+            for c in mine:
+                await drop_client(c, 4003 if action == "block" else 4001)
+        save_stats()
+        return JSONResponse({"ok": True})
+    if path == "api/history" and request.method == "GET":
+        now = time.time()
+        days = [time.strftime("%Y-%m-%d", time.localtime(now - i * 86400)) for i in range(KEEP_DAYS - 1, -1, -1)]
+        routes = [{"name": n, "days": [stats["history"].get(n, {}).get(d) for d in days]}
+                  for n in {**live, **saved}]
+        return JSONResponse({"days": days, "routes": routes, "events": stats["events"],
+                             "requests": [sum(stats["traffic"].get(d, {}).values()) for d in days]})
+    action = re.fullmatch(r"api/routes/([a-z0-9-]+)/(pause|resume)", path)
+    if action and request.method == "POST":
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            return JSONResponse({"error": "JSON required"}, 415)
+        name, verb = action.groups()
+        if name not in saved and name not in live:
+            return JSONResponse({"error": "Route not found"}, 404)
+        held = set(stats["paused_routes"])
+        (held.add if verb == "pause" else held.discard)(name)
+        stats["paused_routes"] = sorted(held)
+        health.pop(name, None)
+        log_event(f"Route {name} {verb}d by admin")
+        if verb == "pause":
+            for ws in list(sockets_open.get(name, ())):
+                try:
+                    await ws.close(1008)
+                except Exception:
+                    pass
+        save_stats()
+        return JSONResponse({"ok": True})
     if path == "api/routes" and request.method == "POST":
         if not request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"error": "JSON required"}, 415)
@@ -336,6 +507,9 @@ async def admin(request, path):
         except (KeyError, ValueError, TypeError) as exc:
             return JSONResponse({"error": str(exc)}, 400)
         save()
+        log_event(f"Route {name} added")
+        await check_routes()
+        save_stats()
         return JSONResponse({"ok": True})
     if path == "api/update" and request.method == "GET":
         try:
@@ -383,8 +557,14 @@ async def admin(request, path):
                 await c["ws"].close(1008)
         return JSONResponse({"ok": True})
     if path.startswith("api/routes/") and request.method == "DELETE":
-        if saved.pop(path.rsplit("/", 1)[1], None):
+        name = path.rsplit("/", 1)[1]
+        if saved.pop(name, None):
             save()
+            stats["paused_routes"] = [n for n in stats["paused_routes"] if n != name]
+            stats["history"].pop(name, None)
+            health.pop(name, None)
+            log_event(f"Route {name} removed")
+            save_stats()
             return JSONResponse({"ok": True})
     return JSONResponse({"error": "Not found"}, 404)
 
@@ -394,7 +574,7 @@ def forward_headers(conn):
     return [(k, v) for k, v in conn.headers.raw if k.decode().lower() not in HOP]
 
 
-async def direct(request, target):
+async def direct(request, name, target):
     url = target + request.scope["raw_path"].decode()
     if request.url.query:
         url += "?" + request.url.query
@@ -404,7 +584,9 @@ async def direct(request, target):
     try:
         upstream = await http.send(req, stream=True)
     except httpx.HTTPError:
+        count_request(name, 502)
         return Response("Target is not reachable", 502)
+    count_request(name, upstream.status_code)
 
     async def body():
         try:
@@ -422,6 +604,7 @@ async def direct(request, target):
 async def tunnel(request, name, path):
     client, port = client_for(name)
     if not client:
+        count_request(name, 502)
         return Response("Tunnel is offline", 502)
     body = bytearray()
     async for chunk in request.stream():
@@ -441,14 +624,17 @@ async def tunnel(request, name, path):
                 "body": base64.b64encode(bytes(body)).decode()})
         result = await asyncio.wait_for(future, 60)
         resp = Response(base64.b64decode(result.get("body", "")), int(result.get("status", 200)))
+        count_request(name, resp.status_code, client, len(body), len(resp.body))
         pairs = result.get("header_list") or list((result.get("headers") or {}).items())
         resp.raw_headers = [(b"content-length", str(len(resp.body)).encode())] + [
             (str(k).lower().encode(), str(v).encode()) for k, v in pairs
             if str(k).lower() not in HOP | {"content-length"}]
         return resp
     except asyncio.TimeoutError:
+        count_request(name, 504, client, len(body))
         return Response("Local application timeout", 504)
     except Exception:
+        count_request(name, 502, client, len(body))
         return Response("Tunnel connection error", 502)
     finally:
         pending.pop(rid, None)
@@ -470,19 +656,50 @@ async def ingress(path: str, request: Request):
         return JSONResponse({"status": "ok", "service": "LocalToDomain"})
     if not route:
         return Response("Unknown or offline address", 404)
+    if name in stats["paused_routes"]:
+        return Response("This address is paused", 503)
     if route["type"] == "direct":
-        return await direct(request, route["target"])
+        return await direct(request, name, route["target"])
     return await tunnel(request, name, path)
 
 
 # ---------- WebSockets ----------
+async def drop_client(client, code):
+    clients.pop(client["id"], None)  # stop routing to it at once
+    for name in [n for n, r in live.items() if r.get("client") == client["id"]]:
+        del live[name]
+    for owner, future in list(pending.values()):
+        if owner == client["id"] and not future.done():
+            future.set_exception(ConnectionError("Tunnel disconnected"))
+    try:
+        await client["ws"].close(code)
+    except Exception:
+        pass
+
+
+def remember(me, hello):
+    """Store what a client says about its PC. Returns False if that PC is blocked."""
+    def text(k):
+        return "".join(ch for ch in str(hello.get(k) or "") if ch.isprintable())[:64]
+    me["key"] = text("id") or "ip:" + me["ip"]
+    now = int(time.time())
+    u = stats["users"].setdefault(me["key"], {
+        "first_seen": now, "requests": 0, "errors": 0, "received": 0, "sent": 0,
+        "paused": False, "blocked": False})
+    u.update(ip=me["ip"], last_seen=now, **{k: text(k) for k in ("host", "user", "os", "version", "lan_ip")})
+    return not u["blocked"]
+
+
 async def client_session(ws):
     if not same(ws.query_params.get("token", ""), TOKEN):
         return await ws.close(1008)
     await ws.accept()
     cid = str(uuid.uuid4())
+    ip = ws.client.host
+    if ip == "127.0.0.1":  # came through Caddy, which sets this header
+        ip = ws.headers.get("x-forwarded-for", ip).split(",")[-1].strip()
     me = clients[cid] = {"id": cid, "ws": ws, "lock": asyncio.Lock(), "allow": [],
-                         "ip": ws.headers.get("x-forwarded-for") or ws.client.host}
+                         "ip": ip, "key": "", "since": int(time.time())}
 
     async def reply(data):
         async with me["lock"]:
@@ -492,14 +709,23 @@ async def client_session(ws):
         while True:
             m = await ws.receive_json()
             kind, name = m.get("type"), str(m.get("name", "")).lower()
+            if cid not in clients:  # dropped by the admin
+                break
             if kind == "hello":
+                if not remember(me, m):
+                    await drop_client(me, 4003)
+                    break
+                me["joined"] = True
+                log_event(f"PC {user_of(me)['host'] or me['ip']} connected")
                 allow = m.get("allow")
                 me["allow"] = "any" if allow == "any" else [
                     p for p in allow or [] if type(p) is int and 0 < p < 65536]
             elif kind == "register":
                 port = m.get("port")
                 error = None
-                if not valid_name(name) or name in RESERVED:
+                if not me["key"]:
+                    error = "Client did not introduce itself"
+                elif not valid_name(name) or name in RESERVED:
                     error = "Invalid or reserved subdomain"
                 elif type(port) is not int or not 0 < port < 65536:
                     error = "Invalid local port"
@@ -522,6 +748,9 @@ async def client_session(ws):
     except WebSocketDisconnect:
         pass
     finally:
+        if me.get("joined") and user_of(me):
+            user_of(me)["last_seen"] = int(time.time())
+            log_event(f"PC {user_of(me)['host'] or me['ip']} disconnected")
         clients.pop(cid, None)
         for name in [n for n, r in live.items() if r["client"] == cid]:
             del live[name]
@@ -573,8 +802,13 @@ async def sockets(ws: WebSocket, path: str):
     if path == "connect" and (is_lan(ws) or name == "tunnel"):
         return await client_session(ws)
     route = saved.get(name)
-    if not is_lan(ws) and route and route["type"] == "direct":
-        return await direct_socket(ws, route["target"])
+    if not is_lan(ws) and route and route["type"] == "direct" and name not in stats["paused_routes"]:
+        sockets_open.setdefault(name, set()).add(ws)
+        count_request(name, 101)
+        try:
+            return await direct_socket(ws, route["target"])
+        finally:
+            sockets_open[name].discard(ws)
     await ws.close(1008)
 
 
@@ -590,10 +824,12 @@ async def main():
     print(f"LocalToDomain: public 127.0.0.1:{INGRESS_PORT}, dashboard port {LAN_PORT}", flush=True)
     tasks = [asyncio.create_task(s.serve()) for s in servers]
     ddns_task = asyncio.create_task(ddns_loop())  # noqa: F841 (keeps a reference)
+    monitor_task = asyncio.create_task(monitor_loop())  # noqa: F841
     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     for s in servers:
         s.should_exit = True
     await asyncio.gather(*tasks)
+    save_stats()
 
 
 if __name__ == "__main__":
