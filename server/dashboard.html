@@ -19,15 +19,13 @@ button{cursor:pointer;white-space:nowrap}button.main{background:var(--go);border
 label{display:block;margin-bottom:12px;font-size:14px;font-weight:600}label input,label select{display:block;width:100%;margin-top:4px;font-weight:400}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.row>input{flex:1;min-width:180px}
 ul{list-style:none;margin:0;padding:0}
-li{display:grid;grid-template-columns:minmax(0,.8fr) 70px 80px minmax(0,2fr) 90px 56px 100px;gap:12px;align-items:center;padding:14px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+li{display:grid;grid-template-columns:minmax(0,.8fr) 70px 80px minmax(0,2fr) 90px 60px 80px 56px;gap:12px;align-items:center;padding:14px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
 li.head{border:0;padding-block:0 8px;color:var(--mute);font-size:13px;font-weight:600}
 li.empty{display:block}li:not(.head):not(.empty):hover{background:var(--bg)}
 li>div{min-width:0}li small{display:block}
 .pill{display:inline-block;justify-self:start;font-size:12px;font-weight:700;border-radius:6px;padding:2px 8px;background:color-mix(in srgb,currentColor 14%,transparent)}
 .kind{justify-self:start}.pill.mute{color:var(--mute)}
-.acts{display:flex;gap:10px;align-items:center;justify-content:flex-end}
 button.icon{display:inline-grid;place-items:center;width:34px;height:34px;padding:0;color:var(--mute)}button.icon:hover{color:var(--bad);border-color:var(--bad)}
-.gap{width:34px}
 .flag{width:22px;height:15px;object-fit:cover;border-radius:2px;vertical-align:-2px}
 .title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}.title h2{margin:0}
 button.small{font-size:13px;padding:5px 10px;color:var(--mute)}button.small:hover{color:var(--bad);border-color:var(--bad)}
@@ -37,7 +35,7 @@ code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
 .cmd{display:block;background:var(--bg);padding:12px;border-radius:8px;margin:8px 0}
 #msg{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;width:max-content;max-width:92%}
 #msg:empty{display:none}.good{color:var(--ok)}.badtxt{color:var(--bad)}
-@media(max-width:760px){li{grid-template-columns:1fr 1fr}li.head{display:none}li .wide{grid-column:1/-1}.acts{justify-content:flex-start}}
+@media(max-width:760px){li{grid-template-columns:1fr 1fr}li.head{display:none}li .sw[data-label]::after{content:attr(data-label)}li .wide{grid-column:1/-1}}
 .item{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.item:first-child{border:0}
 .top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.item .row{margin-top:8px}
 .bars{display:flex;gap:1px;height:32px;margin:8px 0 4px}
@@ -179,19 +177,20 @@ async function load(){
  try{
   const d=await api("/api/routes");
   current=Object.fromEntries(d.routes.map(x=>[x.name,x.state]));
-  const head=el("li","","head");head.append(...["Name","Type","Region","From / To","Status","Inspect"].map(t=>el("span",t)),el("span","Action","acts"));
+  const head=el("li","","head");head.append(...["Name","Type","Region","From / To","Status","Inspect","Pause/Run","Action"].map(t=>el("span",t)));
   $("list").replaceChildren(head,...d.routes.map(x=>{
-   const li=el("li"),name=el("div"),from=el("div","","wide"),a=el("a",x.url.replace("https://","")),acts=el("div","","acts");
+   const li=el("li"),name=el("div"),from=el("div","","wide"),a=el("a",x.url.replace("https://","")),acts=el("div");
    a.href=x.url;a.target="_blank";a.rel="noopener";
    name.append(el("strong",x.name),el("small",x.today+" today"));
    from.append(a,el("small",x.type==="direct"?x.target:"localhost:"+x.target.replace("PC port ","")));
    const path="/api/routes/"+encodeURIComponent(x.name);
-   acts.append(toggle("","Run "+x.name,!x.paused,on=>post(path+(on?"/resume":"/pause"),{})));
+   const run=toggle("","Run "+x.name,!x.paused,on=>post(path+(on?"/resume":"/pause"),{}));
    if(x.saved){const del=button("","Remove "+x.name,()=>confirm("Remove "+x.name+"? Its history is deleted too.")&&api(path,{method:"DELETE"}).then(load));
-    del.className="icon";del.title="Remove";del.innerHTML=TRASH;acts.append(del)}else acts.append(el("span","","gap"));
+    del.className="icon";del.title="Remove";del.innerHTML=TRASH;acts.append(del)}else acts.append(el("span","-","mute"));
+   const inspect=toggle("","Log requests of "+x.name,x.inspect,on=>post(path+"/inspect",{on}));inspect.dataset.label="Inspect";run.dataset.label="Pause/Run";
    li.append(name,el("span",x.type==="direct"?"HTTP":"Tunnel","tag kind"),flag(x.type==="direct"?LAN:x.region),from,
     el("span",{up:"Running",down:"Offline",paused:"Paused"}[x.state],"pill "+{up:"good",down:"badtxt",paused:"mute"}[x.state]),
-    toggle("","Log requests of "+x.name,x.inspect,on=>post(path+"/inspect",{on})),acts);return li}));
+    inspect,run,acts);return li}));
   if(!d.routes.length)$("list").replaceChildren(el("li","No routes yet. Add one with the form on this page.","empty"));
   $("sum").textContent=d.routes.filter(x=>x.state==="up").length+" of "+d.routes.length+" routes online";
   await loadPcs();
