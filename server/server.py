@@ -513,13 +513,48 @@ async def login(request):
     return response
 
 
+download_lock = asyncio.Lock()
+
+
+async def release_file(kind, suffix=""):
+    """The client from the latest GitHub release, checked and kept until a newer one appears."""
+    repo, ver = await latest_version()
+    name = f"{repo.split('/')[1]}-{kind}-{ver}{suffix}"
+    path = DATA.parent / "cache" / name
+    async with download_lock:
+        if not path.is_file():
+            base = f"https://github.com/{repo}/releases/download/v{ver}/"
+            data = (await fetch(base + name)).content
+            sums = (await fetch(base + "SHA256SUMS")).text
+            want = next((l.split()[0] for l in sums.splitlines() if l.endswith(name)), "")
+            if hashlib.sha256(data).hexdigest() != want:
+                raise ValueError("Checksum mismatch")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for old in path.parent.glob(f"*-{kind}-*"):
+                old.unlink()
+            tmp = path.with_name("download.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+    return path
+
+
+async def send_client(filename, kind, suffix=""):
+    """Latest release first; a file copied into the data folder is the fallback."""
+    try:
+        return FileResponse(await release_file(kind, suffix), filename=filename)
+    except (ValueError, OSError) as exc:
+        local = DATA.parent / filename
+        if local.is_file():
+            return FileResponse(local, filename=filename)
+        return Response(f"No {filename} available: {exc}", 404)
+
+
 def client_download():
     """Where the dashboard offers the Windows client from."""
-    if (DATA.parent / "localtodomain.exe").is_file():
-        return "/download/localtodomain.exe"
     repo = read_file("REPO")
-    if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and repo != "OWNER/REPO":
-        return f"https://github.com/{repo}/releases/latest"
+    released = re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and repo != "OWNER/REPO"
+    if released or (DATA.parent / "localtodomain.exe").is_file():
+        return "/download/localtodomain.exe"
     return ""
 
 
@@ -543,10 +578,7 @@ async def admin(request, path):
     if path == "download/localtodomain.py" and request.method == "GET" and client_script():
         return Response(client_script(), media_type="text/x-python")
     if path == "download/localtodomain" and request.method == "GET":
-        binary = DATA.parent / "localtodomain"
-        if binary.is_file():
-            return FileResponse(binary, filename="localtodomain")
-        return Response("The Linux program has not been built. Use the Python option.", 404)
+        return await send_client("localtodomain", "linux")
     if not signed_in(request):
         return JSONResponse({"error": "Sign in required"}, 401)
 
@@ -558,12 +590,10 @@ async def admin(request, path):
         response.delete_cookie("ltd_session")
         return response
     if path == "download/localtodomain.exe" and request.method == "GET":
-        exe = DATA.parent / "localtodomain.exe"
-        if exe.is_file():
-            return FileResponse(exe, filename="localtodomain.exe")
+        return await send_client("localtodomain.exe", "win", ".exe")
     if path == "api/client" and request.method == "GET":
         return JSONResponse({"download": client_download(), "script": bool(client_script()),
-                             "binary": (DATA.parent / "localtodomain").is_file()})
+                             "binary": bool(client_download()) or (DATA.parent / "localtodomain").is_file()})
     if path == "api/logs" and request.method == "GET":
         rows = [{**{k: v for k, v in e.items() if k not in ("request", "response")},
                  "region": region(e["ip"])} for e in logs]
