@@ -19,19 +19,30 @@ button{cursor:pointer;white-space:nowrap}button.main{background:var(--go);border
 label{display:block;margin-bottom:12px;font-size:14px;font-weight:600}label input,label select{display:block;width:100%;margin-top:4px;font-weight:400}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.row>input{flex:1;min-width:180px}
 ul{list-style:none;margin:0;padding:0}
-li{display:grid;grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
-.wire{border-top:2px dashed var(--bad)}.up .wire{border-top:2px solid var(--ok)}
+li{display:grid;grid-template-columns:minmax(0,.8fr) 70px 80px minmax(0,2fr) 90px 56px 100px;gap:12px;align-items:center;padding:14px 8px;border-top:1px solid var(--line);overflow-wrap:anywhere}
+li.head{border:0;padding-block:0 8px;color:var(--mute);font-size:13px;font-weight:600}
+li.empty{display:block}li:not(.head):not(.empty):hover{background:var(--bg)}
+li>div{min-width:0}li small{display:block}
+.pill{display:inline-block;justify-self:start;font-size:12px;font-weight:700;border-radius:6px;padding:2px 8px;background:color-mix(in srgb,currentColor 14%,transparent)}
+.kind{justify-self:start}.pill.mute{color:var(--mute)}
+.acts{display:flex;gap:10px;align-items:center;justify-content:flex-end}
+button.icon{display:inline-grid;place-items:center;width:34px;height:34px;padding:0;color:var(--mute)}button.icon:hover{color:var(--bad);border-color:var(--bad)}
+.gap{width:34px}
+.flag{width:22px;height:15px;object-fit:cover;border-radius:2px;vertical-align:-2px}
+.title{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}.title h2{margin:0}
+button.small{font-size:13px;padding:5px 10px;color:var(--mute)}button.small:hover{color:var(--bad);border-color:var(--bad)}
+.total{font-size:28px;font-weight:700;line-height:1.2}
+.os{margin-bottom:14px}.os button[aria-pressed=true]{border-color:var(--go);color:var(--go);font-weight:600}
 code{font:14px ui-monospace,monospace;overflow-wrap:anywhere}
 .cmd{display:block;background:var(--bg);padding:12px;border-radius:8px;margin:8px 0}
 #msg{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;width:max-content;max-width:92%}
 #msg:empty{display:none}.good{color:var(--ok)}.badtxt{color:var(--bad)}
-@media(max-width:560px){li{grid-template-columns:1fr}.wire{display:none}}
-.paused .wire{border-top:2px dotted var(--mute)}
+@media(max-width:760px){li{grid-template-columns:1fr 1fr}li.head{display:none}li .wide{grid-column:1/-1}.acts{justify-content:flex-start}}
 .item{padding:14px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}.item:first-child{border:0}
 .top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}.item .row{margin-top:8px}
 .bars{display:flex;gap:1px;height:32px;margin:8px 0 4px}
 .bars i{flex:1;background:var(--line);border-radius:1px}.bars i.g{background:var(--ok)}.bars i.a{background:#d89614}.bars i.r{background:var(--bad)}.bars i.p{background:var(--mute)}
-.bars i:hover{opacity:.6}.traffic{height:80px;align-items:flex-end;gap:3px}.traffic i{background:var(--go);min-height:2px}
+.bars i:hover{opacity:.6}.traffic{height:110px;align-items:flex-end;gap:4px;border-bottom:1px solid var(--line)}.traffic i{background:var(--go);min-height:2px;border-radius:3px 3px 0 0}
 #banner{font-weight:600;font-size:18px}
 input.switch{appearance:none;width:44px;height:24px;padding:0;margin:0;border:0;border-radius:12px;background:var(--mute);position:relative;cursor:pointer;flex:none;transition:background .15s}
 input.switch::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:left .15s}
@@ -71,15 +82,19 @@ h3{font-size:16px;margin:0}
 
 <div data-view="pcs" hidden>
 <section><h2>PCs</h2><div id="pcs"></div></section>
-<section><h2>Connect a Windows PC</h2>
-<p class="mute">1. Get <a id="dl" target="_blank" rel="noopener">localtodomain.exe</a><span id="nodl"></span> on that PC.<br>
-2. Open a terminal in the folder with the file and run one of these commands.</p>
-<label>Local ports to share <input id="ports" value="5001" inputmode="numeric" placeholder="5001,8000"></label>
-<strong>Run with Windows</strong> <div class="mute">Runs in the background now and after every sign-in.</div>
+<section><h2>Connect a PC</h2>
+<div class="row os"><button type="button" data-os="win">Windows</button><button type="button" data-os="py">Linux (Python)</button><button type="button" data-os="bin">Linux (program)</button></div>
+<div data-how="win"><p class="mute">Get <a id="dl" target="_blank" rel="noopener">localtodomain.exe</a><span id="nodl"></span>, then open a terminal in its folder.</p></div>
+<div data-how="py"><p class="mute">Needs Python 3.10 or newer (on Debian and Ubuntu also <code>python3-venv</code>). Run this once:<span id="nopy"></span></p>
+<code class="cmd" id="cmdpy"></code><button type="button" data-copy="cmdpy">Copy</button></div>
+<div data-how="bin"><p class="mute">No Python needed on the PC. Run this once:<span id="nobin"></span></p>
+<code class="cmd" id="cmdbin"></code><button type="button" data-copy="cmdbin">Copy</button></div>
+<label style="margin-top:14px">Local ports to share <input id="ports" value="5001" inputmode="numeric" placeholder="5001,8000"></label>
+<strong>Run at startup</strong> <div class="mute">Runs in the background now and after a restart.</div>
 <code class="cmd" id="cmdwin"></code><button type="button" data-copy="cmdwin">Copy command</button>
-<p><strong>Run once</strong> <span class="mute">Stops when you close the window.</span></p>
+<p><strong>Run once</strong> <span class="mute">Shows every request. Stops when you close the terminal.</span></p>
 <code class="cmd" id="cmdonce"></code><button type="button" data-copy="cmdonce">Copy command</button>
-<p class="mute">To stop running with Windows: <code>.\localtodomain.exe --uninstall</code></p></section>
+<p class="mute">Stop running at startup: <code id="cmdoff"></code></p></section>
 </div>
 
 <div data-view="logs" hidden>
@@ -98,17 +113,18 @@ h3{font-size:16px;margin:0}
 </div></div>
 
 <div data-view="status" hidden>
-<section><div id="banner"></div><small>Checked every minute. Pick a bar to see that day.</small> <button type="button" data-clear="status">Clear uptime history</button></section>
+<section><div class="title"><div id="banner"></div><button type="button" class="small" data-clear="status">Clear uptime history</button></div><small>Checked every minute. Pick a bar to see that day.</small></section>
 <section id="status"></section>
 </div>
 
 <div data-view="hist" hidden>
-<section><h2>Requests in the last 30 days</h2><div id="traffic" class="bars traffic"></div><small id="trafficinfo"></small> <button type="button" data-clear="traffic">Clear request counts</button></section>
-<section><h2>Events</h2><div class="row filters">
+<section><div class="title"><h2>Requests in the last 30 days</h2><button type="button" class="small" data-clear="traffic">Reset counts</button></div>
+<div class="total" id="total">0</div><small id="trafficinfo"></small><div id="traffic" class="bars traffic"></div>
+<div class="top"><small>30 days ago</small><small>Today</small></div></section>
+<section><div class="title"><h2>Events</h2><button type="button" class="small" data-clear="events">Clear events</button></div><div class="row filters">
 <input id="eq" type="search" aria-label="Search events" placeholder="Search events">
 <select id="ekind" aria-label="Event type"><option value="">All types</option><option value="Route ">Routes</option><option value="PC ">PCs</option><option value="Failed sign-in">Failed sign-ins</option></select>
-<select id="eage" aria-label="Time range"><option value="0">All time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
-<button type="button" data-clear="events">Clear events</button></div><div id="events"></div></section>
+<select id="eage" aria-label="Time range"><option value="0">All time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div><div id="events"></div></section>
 </div>
 
 <div data-view="dns" hidden>
@@ -163,17 +179,20 @@ async function load(){
  try{
   const d=await api("/api/routes");
   current=Object.fromEntries(d.routes.map(x=>[x.name,x.state]));
-  $("list").replaceChildren(...d.routes.map(x=>{
-   const li=el("li","",x.state==="up"?"up":x.state==="paused"?"paused":""),pub=el("div"),a=el("a",x.url.replace("https://","")),end=el("div","","row");
+  const head=el("li","","head");head.append(...["Name","Type","Region","From / To","Status","Inspect"].map(t=>el("span",t)),el("span","Action","acts"));
+  $("list").replaceChildren(head,...d.routes.map(x=>{
+   const li=el("li"),name=el("div"),from=el("div","","wide"),a=el("a",x.url.replace("https://","")),acts=el("div","","acts");
    a.href=x.url;a.target="_blank";a.rel="noopener";
-   pub.append(a,el("br"),el("small",x.type+", "+x.today+" requests today"+(place(x.region)?", "+place(x.region):"")));
-   end.append(el("span",{up:"Online",down:"Offline",paused:"Paused"}[x.state],{up:"good",down:"badtxt",paused:"mute"}[x.state]));
+   name.append(el("strong",x.name),el("small",x.today+" today"));
+   from.append(a,el("small",x.type==="direct"?x.target:"localhost:"+x.target.replace("PC port ","")));
    const path="/api/routes/"+encodeURIComponent(x.name);
-   end.append(toggle("Run","Run "+x.name,!x.paused,on=>post(path+(on?"/resume":"/pause"),{})));
-   end.append(toggle("Inspect","Log requests of "+x.name,x.inspect,on=>post(path+"/inspect",{on})));
-   if(x.saved)end.append(button("Remove","Remove "+x.name,()=>confirm("Remove "+x.name+"? Its history is deleted too.")&&api(path,{method:"DELETE"}).then(load)));
-   li.append(pub,el("span","","wire"),el("code",x.target),end);return li}));
-  if(!d.routes.length)$("list").append(el("li","No routes yet. Add one with the form on this page."));
+   acts.append(toggle("","Run "+x.name,!x.paused,on=>post(path+(on?"/resume":"/pause"),{})));
+   if(x.saved){const del=button("","Remove "+x.name,()=>confirm("Remove "+x.name+"? Its history is deleted too.")&&api(path,{method:"DELETE"}).then(load));
+    del.className="icon";del.title="Remove";del.innerHTML=TRASH;acts.append(del)}else acts.append(el("span","","gap"));
+   li.append(name,el("span",x.type==="direct"?"HTTP":"Tunnel","tag kind"),flag(x.type==="direct"?LAN:x.region),from,
+    el("span",{up:"Running",down:"Offline",paused:"Paused"}[x.state],"pill "+{up:"good",down:"badtxt",paused:"mute"}[x.state]),
+    toggle("","Log requests of "+x.name,x.inspect,on=>post(path+"/inspect",{on})),acts);return li}));
+  if(!d.routes.length)$("list").replaceChildren(el("li","No routes yet. Add one with the form on this page.","empty"));
   $("sum").textContent=d.routes.filter(x=>x.state==="up").length+" of "+d.routes.length+" routes online";
   await loadPcs();
  }catch(e){$("sum").textContent="Cannot load routes";fail(e)}
@@ -183,8 +202,17 @@ function button(text,label,action){
  b.onclick=()=>Promise.resolve(action()).catch(fail);return b}
 function toggle(text,label,on,action){
  const l=el("label","","sw"),i=el("input","","switch");i.type="checkbox";i.setAttribute("role","switch");i.checked=on;i.setAttribute("aria-label",label);
- i.onchange=()=>{i.disabled=true;action(i.checked).catch(fail).finally(load)};l.append(i,el("span",text));return l}
+ i.onchange=()=>{i.disabled=true;action(i.checked).catch(fail).finally(load)};l.append(i);if(text)l.append(el("span",text));return l}
 const place=r=>!r||!r.code?"":r.code==="LAN"?"LAN":r.code+" "+r.country;
+const LAN={code:"LAN",country:"Local network"},flags={};
+const TRASH='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5"/></svg>';
+function flag(r){
+ if(!r||!r.code)return el("span","-","mute");
+ if(!/^[A-Z]{2}$/.test(r.code)){const t=el("span",r.code,"tag kind");t.title=r.country;return t}
+ const box=el("span"),code=r.code.toLowerCase();
+ if(flags[code]!==false){const i=el("img","","flag");i.src="https://cdn.ipwhois.io/flags/"+code+".svg";i.alt=i.title=r.country;
+  i.onerror=()=>{flags[code]=false;i.replaceWith(r.code)};box.append(i)}else{box.textContent=r.code;box.title=r.country}
+ return box}
 const when=t=>new Date(t*1000).toLocaleString();
 const size=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1024&&i<4){n/=1024;i++}return(i?n.toFixed(1):n)+" "+u[i]};
 async function loadPcs(){
@@ -192,11 +220,11 @@ async function loadPcs(){
  $("pcs").replaceChildren(...d.pcs.map(p=>{
   const box=el("div","","item"),top=el("div","","top"),row=el("div","","row"),name=p.host||p.ip;
   const state=p.blocked?["Blocked","badtxt"]:!p.online?["Offline","mute"]:p.paused?["Paused","mute"]:["Online","good"];
-  top.append(el("strong",name+(p.user?" ("+p.user+")":"")),el("span",...state));
+  const who=el("strong");if(p.region&&p.region.code)who.append(flag(p.region)," ");who.append(name+(p.user?" ("+p.user+")":""));
+  top.append(who,el("span",...state));
   const line=t=>box.append(el("div",t,"mute"));
   box.append(top);
   line("Public or LAN address: "+p.ip+(p.lan_ip&&p.lan_ip!==p.ip?", own address: "+p.lan_ip:""));
-  if(place(p.region))line("Region: "+place(p.region));
   line(p.os?p.os+", client "+p.version:"Old client: update it to see PC details");
   line(p.online?"Connected since "+when(p.since)+". Ports: "+(p.allow==="any"?"any":p.allow.join(", ")||"none"):"Last seen "+when(p.last_seen));
   if(p.routes.length)line("Serves: "+p.routes.join(", "));
@@ -234,8 +262,8 @@ async function loadHistory(){
   $("banner").hidden=!d.routes.length;
   const counts=d.requests.slice(-30),days=d.days.slice(-30),max=Math.max(1,...counts);
   $("traffic").replaceChildren(...counts.map((c,n)=>{const i=el("i"),text=days[n]+": "+c+" requests";
-   i.style.height=100*c/max+"%";i.title=text;i.onclick=()=>$("trafficinfo").textContent=text;return i}));
-  $("trafficinfo").textContent=counts.reduce((a,b)=>a+b,0)+" requests in total. Today: "+counts[29]+".";
+   i.style.height=100*c/max+"%";if(!c)i.style.background="var(--line)";i.title=text;i.onclick=()=>$("trafficinfo").textContent=text;return i}));
+  $("total").textContent=counts.reduce((a,b)=>a+b,0).toLocaleString();$("trafficinfo").textContent="Today: "+counts[29]+". Pick a bar to see that day.";
   events=d.events;showEvents();
  }catch(e){fail(e)}
 }
@@ -257,7 +285,8 @@ function showLogs(){
  $("loglist").replaceChildren(...found.slice(page*20,page*20+20).map(x=>{
   const b=el("button"),top=el("div","","top"),left=el("span"),sub=el("div","","top");b.type="button";b.setAttribute("aria-current",x.id===picked);
   left.append(el("span",x.method,"tag")," "+x.path);top.append(left,tag(x.status));
-  sub.append(el("small",x.host+(place(x.region)?", "+place(x.region):"")),el("small",new Date(x.time*1000).toLocaleTimeString()+", "+x.ms+" ms"));
+  const at=el("small");if(x.region&&x.region.code)at.append(flag(x.region)," ");at.append(x.ip+" · "+x.host);
+  sub.append(at,el("small",new Date(x.time*1000).toLocaleTimeString()+", "+x.ms+" ms"));
   b.append(top,sub);b.onclick=()=>pick(x.id).catch(fail);return b}));
  if(!found.length)$("loglist").append(el("div",logRows.length?"No requests match the filter.":"No requests yet. Open one of your public addresses.","mute"));
  $("page").textContent="Page "+(page+1)+" of "+pages;$("prev").disabled=!page;$("next").disabled=page>=pages-1;
@@ -272,8 +301,8 @@ function block(first,headers){
 async function pick(id){
  const x=await api("/api/logs/"+id);picked=id;showLogs();
  const head=el("div","","top");head.append(el("h3","Response"),tag(x.status));
- $("detail").replaceChildren(el("h3","Request"),
-  el("small",when(x.time)+", from "+x.ip+(place(x.region)?" ("+place(x.region)+")":"")+", "+x.ms+" ms"+(x.received!=null?", "+size(x.received)+" received":"")+(x.sent!=null?", "+size(x.sent)+" sent":"")),
+ const info=el("small");info.append(when(x.time)+", from "+x.ip+" ",x.region&&x.region.code?flag(x.region):"",", "+x.ms+" ms"+(x.received!=null?", "+size(x.received)+" received":"")+(x.sent!=null?", "+size(x.sent)+" sent":""));
+ $("detail").replaceChildren(el("h3","Request"),info,
   block(x.method+" "+x.path,x.request),head,...(x.error?[el("p",x.error,"badtxt")]:[]),block("Status "+x.status,x.response))}
 ["lq","lroute","lmethod","lstatus"].forEach(i=>$(i).oninput=()=>{page=0;showLogs()});
 $("prev").onclick=()=>{page--;showLogs()};$("next").onclick=()=>{page++;showLogs()};
@@ -284,13 +313,24 @@ document.querySelectorAll("[data-clear]").forEach(b=>b.onclick=async()=>{
 setInterval(()=>{if($("live").checked&&!document.querySelector("[data-view=logs]").hidden)loadLogs().catch(()=>{})},3000);
 $("out").onclick=()=>post("/api/logout",{}).then(()=>location.reload(),fail);
 let token="";
+let os=/Linux/.test(navigator.userAgent)&&!/Android/.test(navigator.userAgent)?"py":"win";
 function commands(){
  const ports=$("ports").value.replace(/[^0-9,]/g,"")||"5001",args=" --server "+location.host+" --allow "+ports+" --token ";
+ const run={win:".\\localtodomain.exe",py:"ltd-venv/bin/python localtodomain.py",bin:"./localtodomain"}[os];
  for(const [id,flag] of [["cmdwin"," --install"],["cmdonce",""]]){
-  $(id).textContent=".\\localtodomain.exe"+flag+args+"••••••";$(id).dataset.full=".\\localtodomain.exe"+flag+args+token}}
+  $(id).textContent=run+flag+args+"••••••";$(id).dataset.full=run+flag+args+token}
+ $("cmdoff").textContent=run+" --uninstall";
+ const get="curl -fO "+location.origin+"/download/";
+ for(const [id,text] of [["cmdpy",get+"localtodomain.py && python3 -m venv ltd-venv && ltd-venv/bin/pip install httpx websockets"],["cmdbin",get+"localtodomain && chmod +x localtodomain"]]){
+  $(id).textContent=$(id).dataset.full=text}
+ document.querySelectorAll("[data-how]").forEach(d=>d.hidden=d.dataset.how!==os);
+ document.querySelectorAll("[data-os]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.os===os))}
+document.querySelectorAll("[data-os]").forEach(b=>b.onclick=()=>{os=b.dataset.os;commands()});
 $("ports").oninput=commands;
 async function loadClient(){
  const d=await api("/api/client");
+ $("nopy").textContent=d.script?"":" (first copy client/localtodomain.py next to server.py)";
+ $("nobin").textContent=d.binary?"":" (first build it with build/build-linux.sh and put it in the server's data folder)";
  if(d.download){$("dl").href=d.download;$("nodl").textContent=""}else{$("dl").removeAttribute("href");$("nodl").textContent=" (build it with build\\build-exe.bat, then copy it)"}}
 $("geo").onchange=()=>saveSettings({geo:$("geo").checked},"Saved.");
 async function loadSettings(){

@@ -523,6 +523,14 @@ def client_download():
     return ""
 
 
+def client_script():
+    """The Python client, with this server's version written into it."""
+    for path in (BASE / "localtodomain.py", BASE.parent / "client" / "localtodomain.py"):
+        if path.is_file():
+            return path.read_text().replace('or "0.0.0"', f'or "{VERSION}"', 1)
+    return ""
+
+
 # ---------- dashboard (LAN port only) ----------
 async def admin(request, path):
     json_body = request.headers.get("content-type", "").startswith("application/json")
@@ -531,6 +539,11 @@ async def admin(request, path):
     if path == "" and request.method == "GET":
         page = "dashboard.html" if signed_in(request) else "login.html"
         return FileResponse(BASE / page, headers={"Cache-Control": "no-store"})
+    # no sign-in: these hold no secrets, and a Linux server can fetch them with curl
+    if path == "download/localtodomain.py" and request.method == "GET" and client_script():
+        return Response(client_script(), media_type="text/x-python")
+    if path == "download/localtodomain" and request.method == "GET" and (DATA.parent / "localtodomain").is_file():
+        return FileResponse(DATA.parent / "localtodomain", filename="localtodomain")
     if not signed_in(request):
         return JSONResponse({"error": "Sign in required"}, 401)
 
@@ -546,7 +559,8 @@ async def admin(request, path):
         if exe.is_file():
             return FileResponse(exe, filename="localtodomain.exe")
     if path == "api/client" and request.method == "GET":
-        return JSONResponse({"download": client_download()})
+        return JSONResponse({"download": client_download(), "script": bool(client_script()),
+                             "binary": (DATA.parent / "localtodomain").is_file()})
     if path == "api/logs" and request.method == "GET":
         rows = [{**{k: v for k, v in e.items() if k not in ("request", "response")},
                  "region": region(e["ip"])} for e in logs]
@@ -814,6 +828,8 @@ async def tunnel(request, name, path):
             await client["ws"].send_json({
                 "type": "http_request", "id": rid, "name": name, "port": port,
                 "method": request.method, "path": "/" + path, "query": request.url.query,
+                "ip": visitor_ip(request), "host": request.headers.get("host", ""),
+                "country": region(visitor_ip(request))["code"],
                 "headers": {k: v for k, v in request.headers.items()
                             if k not in HOP | {"host", "content-length"}},
                 "body": base64.b64encode(bytes(body)).decode()})

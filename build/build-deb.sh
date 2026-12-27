@@ -8,6 +8,7 @@ PKG="$(mktemp -d)"; chmod 755 "$PKG"; trap 'rm -rf "$PKG"' EXIT
 install -d "$PKG/DEBIAN" "$PKG/opt/localtodomain/server" "$PKG/lib/systemd/system" \
   "$PKG/usr/lib/localtodomain" "$PKG/usr/share/localtodomain" "$TOP/dist"
 for f in server.py dashboard.html login.html requirements.txt; do install -m 644 "$TOP/server/$f" "$PKG/opt/localtodomain/server/$f"; done
+install -m 644 "$TOP/client/localtodomain.py" "$PKG/opt/localtodomain/server/localtodomain.py"
 for f in VERSION REPO; do install -m 644 "$TOP/$f" "$PKG/opt/localtodomain/$f"; done
 sed 's|^EnvironmentFile=|EnvironmentFile=-|' "$TOP/server/localtodomain.service" > "$PKG/lib/systemd/system/localtodomain.service"
 
