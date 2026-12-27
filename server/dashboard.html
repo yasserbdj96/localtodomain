@@ -83,7 +83,7 @@ h3{font-size:16px;margin:0}
 <section><h2>Connect a PC</h2>
 <div class="row os"><button type="button" data-os="win">Windows</button><button type="button" data-os="py">Linux (Python)</button><button type="button" data-os="bin">Linux (program)</button></div>
 <div data-how="win"><p class="mute">Get <a id="dl" target="_blank" rel="noopener">localtodomain.exe</a><span id="nodl"></span>, then open a terminal in its folder.</p></div>
-<div data-how="py"><p class="mute">Needs Python 3.10 or newer (on Debian and Ubuntu also <code>python3-venv</code>). Run this once:<span id="nopy"></span></p>
+<div data-how="py"><p class="mute">Needs Python 3.10 or newer (the command installs <code>python3-venv</code> if it is missing). Run this once:<span id="nopy"></span></p>
 <code class="cmd" id="cmdpy"></code><button type="button" data-copy="cmdpy">Copy</button></div>
 <div data-how="bin"><p class="mute">No Python needed on the PC. Run this once:<span id="nobin"></span></p>
 <code class="cmd" id="cmdbin"></code><button type="button" data-copy="cmdbin">Copy</button></div>
@@ -320,7 +320,7 @@ function commands(){
   $(id).textContent=run+flag+args+"••••••";$(id).dataset.full=run+flag+args+token}
  $("cmdoff").textContent=run+" --uninstall";
  const get="curl -fO "+location.origin+"/download/";
- for(const [id,text] of [["cmdpy",get+"localtodomain.py && python3 -m venv ltd-venv && ltd-venv/bin/pip install httpx websockets"],["cmdbin",get+"localtodomain && chmod +x localtodomain"]]){
+ for(const [id,text] of [["cmdpy",get+"localtodomain.py && { python3 -c 'import ensurepip' 2>/dev/null || $(command -v sudo) apt install -y python3-venv; } && python3 -m venv --clear ltd-venv && ltd-venv/bin/pip install httpx websockets"],["cmdbin",get+"localtodomain && chmod +x localtodomain"]]){
   $(id).textContent=$(id).dataset.full=text}
  document.querySelectorAll("[data-how]").forEach(d=>d.hidden=d.dataset.how!==os);
  document.querySelectorAll("[data-os]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.os===os))}

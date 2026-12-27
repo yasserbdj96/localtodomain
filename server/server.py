@@ -542,8 +542,11 @@ async def admin(request, path):
     # no sign-in: these hold no secrets, and a Linux server can fetch them with curl
     if path == "download/localtodomain.py" and request.method == "GET" and client_script():
         return Response(client_script(), media_type="text/x-python")
-    if path == "download/localtodomain" and request.method == "GET" and (DATA.parent / "localtodomain").is_file():
-        return FileResponse(DATA.parent / "localtodomain", filename="localtodomain")
+    if path == "download/localtodomain" and request.method == "GET":
+        binary = DATA.parent / "localtodomain"
+        if binary.is_file():
+            return FileResponse(binary, filename="localtodomain")
+        return Response("The Linux program has not been built. Use the Python option.", 404)
     if not signed_in(request):
         return JSONResponse({"error": "Sign in required"}, 401)
 
