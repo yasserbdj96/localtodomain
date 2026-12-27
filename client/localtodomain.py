@@ -250,6 +250,17 @@ def start_hidden(exe):
                          stderr=out, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
+def system_env():
+    """The packaged program adds its own libraries to LD_LIBRARY_PATH; system tools must not load them."""
+    env = dict(os.environ)
+    if FROZEN:
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        env.pop("LD_LIBRARY_PATH", None)
+        if original:
+            env["LD_LIBRARY_PATH"] = original
+    return env
+
+
 def systemd():
     """Unit file and systemctl command: system-wide for root, else for this user."""
     if os.geteuid() == 0:
@@ -293,9 +304,9 @@ def install(args):
                     f"[Service]\nExecStart={command} --background\nEnvironment=PYTHONUNBUFFERED=1\n\n"
                     f"[Install]\nWantedBy={'multi-user.target' if root else 'default.target'}\n")
     for step in (["daemon-reload"], ["enable", "localtodomain-client"], ["restart", "localtodomain-client"]):
-        if subprocess.run(ctl + step).returncode:
+        if subprocess.run(ctl + step, env=system_env()).returncode:
             sys.exit(f"Could not run: {' '.join(ctl + step)}")
-    if not root and subprocess.run(["loginctl", "enable-linger"], capture_output=True).returncode:
+    if not root and subprocess.run(["loginctl", "enable-linger"], capture_output=True, env=system_env()).returncode:
         print("To start at boot without signing in, run: sudo loginctl enable-linger $USER")
     log = "journalctl -u localtodomain-client -f" if root else "journalctl --user -u localtodomain-client -f"
     print(f"Installed and running. See requests with: {log}")
@@ -312,9 +323,9 @@ def uninstall():
         stop_others()
     else:
         unit, ctl = systemd()
-        subprocess.run(ctl + ["disable", "--now", "localtodomain-client"], capture_output=True)
+        subprocess.run(ctl + ["disable", "--now", "localtodomain-client"], capture_output=True, env=system_env())
         unit.unlink(missing_ok=True)
-        subprocess.run(ctl + ["daemon-reload"], capture_output=True)
+        subprocess.run(ctl + ["daemon-reload"], capture_output=True, env=system_env())
     (HOME / "config.json").unlink(missing_ok=True)
     print("Removed from startup and stopped.")
 
