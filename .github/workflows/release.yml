@@ -31,6 +31,22 @@ jobs:
           name: linux
           path: dist/*
           retention-days: 1
+  linux-program:
+    runs-on: ubuntu-latest
+    container: python:3.12-bullseye  # old glibc, so the program also runs on older systems
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          echo "${GITHUB_REPOSITORY}" > REPO
+          bash build/build-linux.sh
+          mv dist/localtodomain "dist/${GITHUB_REPOSITORY#*/}-linux-$(cat VERSION | tr -d '[:space:]')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-program
+          path: dist/*
+          retention-days: 1
   windows:
     runs-on: windows-latest
     steps:
@@ -55,7 +71,7 @@ jobs:
           path: dist/*.exe
           retention-days: 1
   release:
-    needs: [linux, windows]
+    needs: [linux, windows, linux-program]
     runs-on: ubuntu-latest
     permissions:
       contents: write
