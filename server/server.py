@@ -1,5 +1,6 @@
 """LocalToDomain server. Port 8766: public traffic (via Caddy). Port 8767: LAN dashboard and clients."""
-import asyncio, base64, hashlib, json, os, re, secrets, time, uuid
+import asyncio, base64, hashlib, ipaddress, itertools, json, os, re, secrets, time, uuid
+from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -55,6 +56,9 @@ def apply_settings(data):
         raise ValueError("Password needs 10+ characters")
     if password:
         cfg["password"] = hash_pw(password)
+        sessions.clear()  # everyone signs in again
+    if "geo" in data:
+        cfg["geo"] = bool(data["geo"])
     changed = token != TOKEN
     cfg.update(domain=domain, token=token)
     TOKEN, DOMAIN = token, domain
@@ -272,7 +276,7 @@ def is_lan(conn):
 # ---------- pause state, usage and history ----------
 KEEP_DAYS = 90
 CHECK_EVERY = 60  # seconds between status checks
-stats = {"paused_routes": [], "users": {}, "history": {}, "traffic": {}, "events": []}
+stats = {"paused_routes": [], "inspect_off": [], "users": {}, "history": {}, "traffic": {}, "events": []}
 try:
     stats.update(json.loads(STATS.read_text()))
 except (OSError, ValueError):
@@ -384,19 +388,206 @@ def save():
     tmp.replace(DATA)
 
 
+# ---------- countries ----------
+geo = {}           # public IP -> {"code", "country"}
+geo_busy = set()
+geo_tasks = set()  # keeps references to running lookups
+
+
+async def geo_lookup(ip):
+    try:
+        data = (await http.get(f"https://ipwho.is/{ip}", timeout=8)).json()
+        if data.get("success"):
+            found = {"code": str(data.get("country_code", "")), "country": str(data.get("country", ""))}
+        else:
+            found = {"code": "", "country": "Unknown"}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        found = {"code": "", "country": "Unknown"}
+    if len(geo) >= 2000:
+        geo.clear()
+    geo[ip] = found
+    geo_busy.discard(ip)
+
+
+def region(ip):
+    """Country of an address. Returns at once; unknown public IPs are looked up in the background."""
+    try:
+        if not ipaddress.ip_address(ip).is_global:
+            return {"code": "LAN", "country": "Local network"}
+    except ValueError:
+        return {"code": "", "country": ""}
+    if not cfg.get("geo", True):
+        return {"code": "", "country": ""}
+    if ip not in geo and ip not in geo_busy and len(geo_busy) < 5:
+        geo_busy.add(ip)
+        task = asyncio.create_task(geo_lookup(ip))
+        geo_tasks.add(task)
+        task.add_done_callback(geo_tasks.discard)
+    return geo.get(ip, {"code": "", "country": ""})
+
+
+# ---------- request log (memory only, cleared on restart) ----------
+LOG_SIZE = 500
+logs = deque(maxlen=LOG_SIZE)
+log_ids = itertools.count(1)
+SECRET_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token"}
+SECRET_QUERY = re.compile(r"(?i)((?:^|&)[^=&]*(?:token|key|secret|pass|pwd|auth|sig|code|session)[^=&]*=)[^&]*")
+
+
+def visitor_ip(conn):
+    ip = conn.client.host if conn.client else ""
+    if ip == "127.0.0.1":  # came through Caddy, which sets this header
+        ip = conn.headers.get("x-forwarded-for", ip).split(",")[-1].strip()
+    return ip
+
+
+def safe_headers(raw):
+    out = []
+    for k, v in raw:
+        k, v = k.decode("latin-1"), v.decode("latin-1")
+        out.append([k, "(hidden)" if k.lower() in SECRET_HEADERS else v[:500]])
+    return out[:60]
+
+
+def log_request(conn, name, route, status, started, response_headers=(), error=""):
+    if name in stats["inspect_off"]:
+        return
+    length = lambda pairs: next((int(v) for k, v in pairs
+                                 if k.lower() == b"content-length" and v.isdigit()), None)
+    query = SECRET_QUERY.sub(r"\1(hidden)", conn.url.query)
+    logs.appendleft({
+        "id": next(log_ids), "time": time.time(), "route": name, "type": route["type"],
+        "host": conn.headers.get("host", ""), "method": conn.scope.get("method", "WS"),
+        "path": conn.url.path[:500] + ("?" + query[:500] if query else ""),
+        "status": status, "ms": round((time.monotonic() - started) * 1000), "ip": visitor_ip(conn),
+        "received": length(conn.headers.raw), "sent": length(response_headers), "error": error,
+        "request": safe_headers(conn.headers.raw), "response": safe_headers(response_headers)})
+
+
+def problem(text, status):
+    """An error answered by LocalToDomain itself; the text also goes to the request log."""
+    response = Response(text, status)
+    response.ltd_error = text
+    return response
+
+
+# ---------- sign in ----------
+SESSION_DAYS = 7
+sessions = {}  # sha256(cookie) -> expiry time
+failures = {}  # IP -> (failed tries, time of last one)
+
+
+def session_key(request):
+    return hashlib.sha256(request.cookies.get("ltd_session", "").encode()).hexdigest()
+
+
+def signed_in(request):
+    return sessions.get(session_key(request), 0) > time.time()
+
+
+async def login(request):
+    ip, now = visitor_ip(request), time.time()
+    count, last = failures.get(ip, (0, 0))
+    if now - last > 60:
+        count = 0
+    if count >= 5:
+        return JSONResponse({"error": "Too many tries. Wait one minute."}, 429)
+    try:
+        password = str((await request.json())["password"])[:200]
+    except (ValueError, KeyError, TypeError):
+        return JSONResponse({"error": "Enter your password"}, 400)
+    failures[ip] = (count + 1, now)  # counted before checking, so parallel tries count too
+    if not check_pw(password, cfg["password"]):
+        log_event(f"Failed sign-in from {ip}")
+        save_stats()
+        await asyncio.sleep(1)
+        return JSONResponse({"error": "Wrong password"}, 403)
+    failures.pop(ip, None)
+    for old in [k for k, v in sessions.items() if v <= now]:
+        del sessions[old]
+    token = secrets.token_urlsafe(32)
+    sessions[hashlib.sha256(token.encode()).hexdigest()] = now + SESSION_DAYS * 86400
+    response = JSONResponse({"ok": True})
+    response.set_cookie("ltd_session", token, max_age=SESSION_DAYS * 86400, httponly=True, samesite="strict",
+                        secure=request.headers.get("x-forwarded-proto") == "https")
+    return response
+
+
+def client_download():
+    """Where the dashboard offers the Windows client from."""
+    if (DATA.parent / "localtodomain.exe").is_file():
+        return "/download/localtodomain.exe"
+    repo = read_file("REPO")
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", repo) and repo != "OWNER/REPO":
+        return f"https://github.com/{repo}/releases/latest"
+    return ""
+
+
 # ---------- dashboard (LAN port only) ----------
 async def admin(request, path):
-    try:
-        kind, value = request.headers.get("authorization", "").split(" ", 1)
-        password = base64.b64decode(value).decode().split(":", 1)[1]
-    except Exception:
-        kind, password = "", ""
-    if kind.lower() != "basic" or not check_pw(password, cfg["password"]):
-        await asyncio.sleep(1)
-        return Response("Password required", 401, {"WWW-Authenticate": 'Basic realm="LocalToDomain"'})
-
+    json_body = request.headers.get("content-type", "").startswith("application/json")
+    if path == "api/login" and request.method == "POST":
+        return await login(request) if json_body else JSONResponse({"error": "JSON required"}, 415)
     if path == "" and request.method == "GET":
-        return FileResponse(BASE / "dashboard.html")
+        page = "dashboard.html" if signed_in(request) else "login.html"
+        return FileResponse(BASE / page, headers={"Cache-Control": "no-store"})
+    if not signed_in(request):
+        return JSONResponse({"error": "Sign in required"}, 401)
+
+    if path == "api/logout" and request.method == "POST":
+        if not json_body:
+            return JSONResponse({"error": "JSON required"}, 415)
+        sessions.pop(session_key(request), None)
+        response = JSONResponse({"ok": True})
+        response.delete_cookie("ltd_session")
+        return response
+    if path == "download/localtodomain.exe" and request.method == "GET":
+        exe = DATA.parent / "localtodomain.exe"
+        if exe.is_file():
+            return FileResponse(exe, filename="localtodomain.exe")
+    if path == "api/client" and request.method == "GET":
+        return JSONResponse({"download": client_download()})
+    if path == "api/logs" and request.method == "GET":
+        rows = [{**{k: v for k, v in e.items() if k not in ("request", "response")},
+                 "region": region(e["ip"])} for e in logs]
+        return JSONResponse({"logs": rows, "keep": LOG_SIZE})
+    if path.startswith("api/logs/") and request.method == "GET":
+        entry = next((e for e in logs if str(e["id"]) == path[9:]), None)
+        if entry:
+            return JSONResponse({**entry, "region": region(entry["ip"])})
+    if path == "api/clear" and request.method == "POST":
+        if not json_body:
+            return JSONResponse({"error": "JSON required"}, 415)
+        try:
+            what = (await request.json())["what"]
+        except (ValueError, KeyError, TypeError):
+            what = ""
+        if what == "logs":
+            logs.clear()
+        elif what == "events":
+            stats["events"] = []
+        elif what == "status":
+            stats["history"] = {}
+        elif what == "traffic":
+            stats["traffic"] = {}
+        else:
+            return JSONResponse({"error": "Choose what to clear"}, 400)
+        save_stats()
+        return JSONResponse({"ok": True})
+    inspect = re.fullmatch(r"api/routes/([a-z0-9-]+)/inspect", path)
+    if inspect and request.method == "POST":
+        if not json_body:
+            return JSONResponse({"error": "JSON required"}, 415)
+        name = inspect.group(1)
+        try:
+            on = bool((await request.json())["on"])
+        except (ValueError, KeyError, TypeError):
+            return JSONResponse({"error": "Choose on or off"}, 400)
+        off = set(stats["inspect_off"])
+        (off.discard if on else off.add)(name)
+        stats["inspect_off"] = sorted(off)
+        save_stats()
+        return JSONResponse({"ok": True})
     if path == "api/routes" and request.method == "GET":
         routes = {**live, **saved}
         if any(n not in health for n in routes):
@@ -409,7 +600,10 @@ async def admin(request, path):
             elif state == "paused":
                 state = await route_state(name, r)
                 health[name] = state
+            pc = client_for(name)[0] if r["type"] == "tunnel" else None
             rows.append({"name": name, "type": r["type"], "state": state,
+                         "inspect": name not in stats["inspect_off"],
+                         "region": region(pc["ip"]) if pc else None,
                          "paused": name in stats["paused_routes"],
                          "target": r.get("target") or f"PC port {r['port']}",
                          "url": f"https://{name}.{DOMAIN}", "saved": name in saved,
@@ -421,7 +615,7 @@ async def admin(request, path):
             mine = [c for c in clients.values() if c["key"] == key]
             allow = "any" if any(c["allow"] == "any" for c in mine) else sorted(
                 {p for c in mine for p in c["allow"]})
-            pcs.append({**u, "key": key, "online": bool(mine), "allow": allow,
+            pcs.append({**u, "key": key, "region": region(u.get("ip", "")), "online": bool(mine), "allow": allow,
                         "since": min((c["since"] for c in mine), default=0),
                         "routes": [n for n, r in {**live, **saved}.items()
                                    if r["type"] == "tunnel" and any(serves(c, n, r) for c in mine)]})
@@ -544,7 +738,7 @@ async def admin(request, path):
             await ddns_ping(True)
         return JSONResponse({"ok": True})
     if path == "api/settings" and request.method == "GET":
-        return JSONResponse({"domain": DOMAIN, "token": TOKEN})
+        return JSONResponse({"domain": DOMAIN, "token": TOKEN, "geo": cfg.get("geo", True)})
     if path == "api/settings" and request.method == "POST":
         if not request.headers.get("content-type", "").startswith("application/json"):
             return JSONResponse({"error": "JSON required"}, 415)
@@ -562,6 +756,7 @@ async def admin(request, path):
             save()
             stats["paused_routes"] = [n for n in stats["paused_routes"] if n != name]
             stats["history"].pop(name, None)
+            stats["inspect_off"] = [n for n in stats["inspect_off"] if n != name]
             health.pop(name, None)
             log_event(f"Route {name} removed")
             save_stats()
@@ -585,7 +780,7 @@ async def direct(request, name, target):
         upstream = await http.send(req, stream=True)
     except httpx.HTTPError:
         count_request(name, 502)
-        return Response("Target is not reachable", 502)
+        return problem("Target is not reachable", 502)
     count_request(name, upstream.status_code)
 
     async def body():
@@ -605,12 +800,12 @@ async def tunnel(request, name, path):
     client, port = client_for(name)
     if not client:
         count_request(name, 502)
-        return Response("Tunnel is offline", 502)
+        return problem("Tunnel is offline", 502)
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
         if len(body) > MAX_BODY:
-            return Response("Request too large", 413)
+            return problem("Request too large", 413)
     rid = str(uuid.uuid4())
     future = asyncio.get_running_loop().create_future()
     pending[rid] = (client["id"], future)
@@ -632,10 +827,10 @@ async def tunnel(request, name, path):
         return resp
     except asyncio.TimeoutError:
         count_request(name, 504, client, len(body))
-        return Response("Local application timeout", 504)
+        return problem("Local application timeout", 504)
     except Exception:
         count_request(name, 502, client, len(body))
-        return Response("Tunnel connection error", 502)
+        return problem("Tunnel connection error", 502)
     finally:
         pending.pop(rid, None)
 
@@ -656,11 +851,16 @@ async def ingress(path: str, request: Request):
         return JSONResponse({"status": "ok", "service": "LocalToDomain"})
     if not route:
         return Response("Unknown or offline address", 404)
+    started = time.monotonic()
     if name in stats["paused_routes"]:
-        return Response("This address is paused", 503)
-    if route["type"] == "direct":
-        return await direct(request, name, route["target"])
-    return await tunnel(request, name, path)
+        response = problem("This address is paused", 503)
+    elif route["type"] == "direct":
+        response = await direct(request, name, route["target"])
+    else:
+        response = await tunnel(request, name, path)
+    log_request(request, name, route, response.status_code, started, response.raw_headers,
+                getattr(response, "ltd_error", ""))
+    return response
 
 
 # ---------- WebSockets ----------
@@ -805,6 +1005,7 @@ async def sockets(ws: WebSocket, path: str):
     if not is_lan(ws) and route and route["type"] == "direct" and name not in stats["paused_routes"]:
         sockets_open.setdefault(name, set()).add(ws)
         count_request(name, 101)
+        log_request(ws, name, route, 101, time.monotonic())
         try:
             return await direct_socket(ws, route["target"])
         finally:

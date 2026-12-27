@@ -7,7 +7,7 @@ OUT="$TOP/dist/localtodomain-server_${VERSION}_all.deb"
 PKG="$(mktemp -d)"; chmod 755 "$PKG"; trap 'rm -rf "$PKG"' EXIT
 install -d "$PKG/DEBIAN" "$PKG/opt/localtodomain/server" "$PKG/lib/systemd/system" \
   "$PKG/usr/lib/localtodomain" "$PKG/usr/share/localtodomain" "$TOP/dist"
-for f in server.py dashboard.html requirements.txt; do install -m 644 "$TOP/server/$f" "$PKG/opt/localtodomain/server/$f"; done
+for f in server.py dashboard.html login.html requirements.txt; do install -m 644 "$TOP/server/$f" "$PKG/opt/localtodomain/server/$f"; done
 for f in VERSION REPO; do install -m 644 "$TOP/$f" "$PKG/opt/localtodomain/$f"; done
 sed 's|^EnvironmentFile=|EnvironmentFile=-|' "$TOP/server/localtodomain.service" > "$PKG/lib/systemd/system/localtodomain.service"
 
@@ -44,7 +44,7 @@ umask 077
 TOKEN=$(python3 -c 'import secrets;print(secrets.token_hex(32))')
 PASS=$(python3 -c 'import secrets;print(secrets.token_urlsafe(16))')
 printf 'LTD_TOKEN=%s\nLTD_ADMIN_PASSWORD=%s\n' "$TOKEN" "$PASS" > /etc/localtodomain.env
-printf 'LocalToDomain dashboard: http://%s:8767\nUsername: admin (any)\nPassword: %s\nThen open Settings and set your domain.\n' \
+printf 'LocalToDomain dashboard: http://%s:8767\nPassword: %s\nThen open Settings and set your domain.\n' \
   "$(hostname -I | awk '{print $1}')" "$PASS" > /root/LOCALTODOMAIN-LOGIN.txt
 printf '\nLocalToDomain: run  cat /root/LOCALTODOMAIN-LOGIN.txt  for the dashboard login.\n\n' > /etc/motd
 FB

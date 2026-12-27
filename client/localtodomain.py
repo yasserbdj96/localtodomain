@@ -2,7 +2,7 @@
 Example: python localtodomain.py --server 192.168.1.106:8767 --token TOKEN --allow 5001,8000
          python localtodomain.py --server tunnel.example.com --expose serv1=5001
 Token can also be set with the LTD_TOKEN environment variable."""
-import argparse, asyncio, base64, getpass, hashlib, json, os, platform, re, socket, sys, uuid
+import argparse, asyncio, base64, getpass, hashlib, json, os, platform, re, shutil, socket, subprocess, sys, time, uuid
 from pathlib import Path
 
 import httpx, websockets
@@ -120,6 +120,7 @@ async def handle(ws, http, m, allow):
     except httpx.HTTPError:
         out.update(body=b64(b"Local application is not reachable"))
     await ws.send(json.dumps(out))
+    print(f"{time.strftime('%H:%M:%S')} {m.get('method')} :{port}{path} -> {out['status']}", flush=True)
 
 
 async def run(args, allow, expose):
@@ -159,6 +160,54 @@ async def run(args, allow, expose):
             delay = min(delay * 2, 30)
 
 
+# ---------- run with Windows ----------
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+HOME = Path(os.getenv("LOCALAPPDATA") or Path.home()) / "LocalToDomain"
+SAVED = ("server", "token", "allow", "allow_any", "expose")
+
+
+def stop_others():
+    subprocess.run(["taskkill", "/F", "/IM", "localtodomain.exe", "/FI", f"PID ne {os.getpid()}",
+                    "/FI", f"PID ne {os.getppid()}"], capture_output=True)
+    time.sleep(1)
+
+
+def start_hidden(exe):
+    """Start the installed client without a window, writing to client.log."""
+    log = HOME / "client.log"
+    mode = "w" if log.exists() and log.stat().st_size > 1_000_000 else "a"
+    env = {**os.environ, "LTD_HIDDEN": "1", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
+    with open(log, mode) as out:
+        subprocess.Popen([str(exe), "--background"], env=env, stdin=subprocess.DEVNULL, stdout=out,
+                         stderr=out, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def install(args):
+    import winreg
+    stop_others()
+    HOME.mkdir(parents=True, exist_ok=True)
+    exe = HOME / "localtodomain.exe"
+    if Path(sys.executable).resolve() != exe.resolve():
+        shutil.copy2(sys.executable, exe)
+    (HOME / "config.json").write_text(json.dumps({k: getattr(args, k) for k in SAVED}))
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        winreg.SetValueEx(key, "LocalToDomain", 0, winreg.REG_SZ, f'"{exe}" --background')
+    start_hidden(exe)
+    print(f"Installed. The client is running now and starts when you sign in to Windows.\nLog: {HOME / 'client.log'}")
+
+
+def uninstall():
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, "LocalToDomain")
+    except FileNotFoundError:
+        pass
+    stop_others()
+    (HOME / "config.json").unlink(missing_ok=True)
+    print("Removed from Windows startup and stopped.")
+
+
 def main():
     ap = argparse.ArgumentParser(description="LocalToDomain client. Local Services. Public Domains.")
     ap.add_argument("--server", help="host:port (LAN) or domain (uses wss)")
@@ -168,6 +217,9 @@ def main():
     ap.add_argument("--expose", action="append", default=[], metavar="NAME=PORT")
     ap.add_argument("--update", action="store_true", help="download and install the latest client")
     ap.add_argument("--version", action="store_true")
+    ap.add_argument("--install", action="store_true", help="Windows: run now and at every sign-in")
+    ap.add_argument("--uninstall", action="store_true", help="Windows: stop running with Windows")
+    ap.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     if getattr(sys, "frozen", False):
         try:
@@ -178,6 +230,20 @@ def main():
         sys.exit(f"LocalToDomain client {VERSION}")
     if args.update:
         self_update()
+    if (args.install or args.uninstall or args.background) and not (
+            os.name == "nt" and getattr(sys, "frozen", False)):
+        sys.exit("--install and --uninstall work with localtodomain.exe on Windows.")
+    if args.uninstall:
+        uninstall()
+        return
+    if args.background:
+        if os.environ.get("LTD_HIDDEN") != "1":
+            start_hidden(sys.executable)
+            return
+        try:
+            vars(args).update(json.loads((HOME / "config.json").read_text()))
+        except (OSError, ValueError):
+            sys.exit("No saved settings. Run --install again.")
     if not args.server:
         sys.exit("--server is required")
     if not args.token:
@@ -190,6 +256,9 @@ def main():
     allow = "any" if args.allow_any else sorted(ports | {p for _, p in expose})
     if not allow:
         sys.exit("Choose ports with --allow, or use --allow-any")
+    if args.install:
+        install(args)
+        return
     try:
         asyncio.run(run(args, allow, expose))
     except KeyboardInterrupt:

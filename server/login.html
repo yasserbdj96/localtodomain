@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in - LocalToDomain</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxMzYzZGYiLz48cGF0aCBkPSJNOSAzNyAyMiAyNmwxMyAxMXYxN0g5eiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik0yMiAyMEMyMyAxMSAzNCA5IDQxIDE0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSI0OCIgY3k9IjIxIiByPSI4IiBmaWxsPSIjM2VjZjlhIi8+PC9zdmc+">
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f8;--card:#fff;--ink:#14202b;--mute:#5d6b78;--line:#d8e0e7;--go:#1363df;--bad:#b3362b}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1720;--card:#17222e;--ink:#e6edf3;--mute:#93a4b4;--line:#2a3947;--go:#5b9cff;--bad:#ff8277}}
+*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink);margin:0;min-height:100vh;display:grid;place-items:center;padding:16px}
+form{width:100%;max-width:360px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:28px}
+h1{margin:0;font-size:24px}p{margin:4px 0 20px;color:var(--mute)}label{display:block;font-size:14px;font-weight:600}
+input,button{font:inherit;color:inherit;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card);margin-top:4px}
+button{cursor:pointer;background:var(--go);border-color:var(--go);color:var(--card);font-weight:600;margin-top:16px}
+#err{color:var(--bad);margin:12px 0 0;min-height:1.5em}
+</style>
+<form id="f"><h1>LocalToDomain</h1><p>Sign in to your dashboard</p>
+<label>Password <input id="pw" type="password" autocomplete="current-password" required autofocus></label>
+<button id="go">Sign in</button><p id="err" role="alert"></p></form>
+<script>
+const $=id=>document.getElementById(id);
+$("f").onsubmit=async e=>{e.preventDefault();$("go").disabled=true;$("err").textContent="";
+ try{const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({password:$("pw").value})});
+  if(r.ok)return location.reload();
+  $("err").textContent=(await r.json()).error}
+ catch{$("err").textContent="Cannot reach the server"}
+ $("go").disabled=false};
+</script>
+</html>
